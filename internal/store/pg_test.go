@@ -57,7 +57,7 @@ func TestPostgresStore(t *testing.T) {
 		t.Fatalf("Insert user = %d, %v", id, err)
 	}
 	var cnt int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&cnt); err != nil || cnt != 5 {
-		t.Fatalf("schema_migrations = %d, %v; want 5", cnt, err)
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&cnt); err != nil || cnt != 6 {
+		t.Fatalf("schema_migrations = %d, %v; want 6", cnt, err)
 	}
 }

@@ -61,6 +61,8 @@ type Service struct {
 	holder *store.Holder
 	http   *http.Client
 	log    *slog.Logger
+	// OnEvent, when set, receives every notification event (plugin dispatch).
+	OnEvent func(event string, data map[string]any)
 }
 
 // NewService builds a notify service.
@@ -105,6 +107,9 @@ func (s *Service) Notify(event, title, description string) {
 }
 
 func (s *Service) dispatch(event, title, description string) {
+	if s.OnEvent != nil {
+		s.OnEvent(event, map[string]any{"title": title, "description": description})
+	}
 	payload := map[string]any{
 		"Event":       event,
 		"Title":       title,

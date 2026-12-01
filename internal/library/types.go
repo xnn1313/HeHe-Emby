@@ -10,6 +10,8 @@ type Library struct {
 	Mode           string   `json:"mode"` // normal | readonly
 	SortOrder      int      `json:"sort_order"`
 	ScrapeLanguage string   `json:"scrape_language,omitempty"`
+	DynamicRules   string   `json:"dynamic_rules,omitempty"`
+	CoverStyle     string   `json:"cover_style,omitempty"`
 	Paths          []string `json:"paths"`
 	ItemCount      int      `json:"item_count"`
 	CoverItemID    int64    `json:"cover_item_id,omitempty"`
@@ -34,6 +36,9 @@ type Item struct {
 	PremiereDate  string  `json:"premiere_date,omitempty"`
 	Path          string  `json:"path,omitempty"`
 	Rating        float64 `json:"rating,omitempty"`
+	DoubanRating  float64 `json:"douban_rating,omitempty"`
+	MDBListRating float64 `json:"mdblist_rating,omitempty"`
+	DoubanID      string  `json:"douban_id,omitempty"`
 	ScrapedAt     int64   `json:"scraped_at,omitempty"`
 	Locked        bool    `json:"locked,omitempty"`
 	FromNFO       bool    `json:"-"` // scan-time source marker: metadata came from NFO
@@ -105,6 +110,7 @@ type ItemSummary struct {
 	HasPrimary bool      `json:"has_primary"`
 	Versions   int       `json:"versions"`
 	UserData   *UserData `json:"user_data,omitempty"`
+	AlsoIn     []int64   `json:"also_in,omitempty"` // other library ids after cross-library merge
 }
 
 // Scan is one scan run record.
@@ -132,4 +138,11 @@ type ListQuery struct {
 	Limit     int
 	Offset    int
 	UserID    int64
+	Merge     bool // cross-library merge by TMDB id
+	// Dynamic-library rule filters (all optional).
+	YearMin      int
+	YearMax      int
+	RatingMin    float64
+	RatingSource string // tmdb | douban | mdblist
+	GenresAny    []string
 }

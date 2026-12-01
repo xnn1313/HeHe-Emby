@@ -21,13 +21,17 @@ import (
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/backup"
 	"hehe-emby/internal/config"
+	"hehe-emby/internal/cover"
+	"hehe-emby/internal/fingerprint"
 	"hehe-emby/internal/library"
 	"hehe-emby/internal/logging"
 	"hehe-emby/internal/memlimit"
 	"hehe-emby/internal/notify"
 	"hehe-emby/internal/pgmanager"
 	"hehe-emby/internal/playstate"
+	"hehe-emby/internal/plugins"
 	"hehe-emby/internal/ratelimit"
+	"hehe-emby/internal/ratings"
 	"hehe-emby/internal/scheduler"
 	"hehe-emby/internal/scrape"
 	"hehe-emby/internal/store"
@@ -36,7 +40,7 @@ import (
 	"hehe-emby/internal/web"
 )
 
-const version = "0.7.0-m5tg"
+const version = "0.8.0-m5x"
 
 func main() {
 	if err := run(); err != nil {
@@ -112,7 +116,13 @@ func run() error {
 	libSvc.MetadataDir = filepath.Join(cfg.ConfigDir, "metadata")
 	libSvc.ImageCacheDir = filepath.Join(cfg.ConfigDir, "imagecache")
 	scrapeSvc := scrape.NewService(holder, libSvc, filepath.Join(cfg.ConfigDir, "metadata"), log)
+	ratingsSvc := ratings.NewService(holder, libSvc, logs.Logger("ratings"))
+	coverSvc := cover.NewService(holder, libSvc, filepath.Join(cfg.ConfigDir, "metadata"), logs.Logger("cover"))
+	fingerprintSvc := fingerprint.NewService(libSvc, logs.Logger("fingerprint"))
+	pluginMgr := plugins.NewManager(holder, cfg.ConfigDir, logs.Logger("plugins"))
 	notifySvc := notify.NewService(holder, logs.Logger("notify"))
+	notifySvc.OnEvent = pluginMgr.Dispatch
+	pluginMgr.StartEnabled()
 	backupSvc := backup.NewService(cfg.ConfigDir, version, func(tmpPath string) (string, error) {
 		return dbm.snapshot(holder, tmpPath)
 	}, logs.Logger("backup"))
@@ -216,16 +226,20 @@ func run() error {
 	}, logs.Logger("tgbot"))
 
 	handler := web.NewHandler(web.Deps{
-		Version:    version,
-		ServerName: cfg.ServerName,
-		Auth:       authSvc,
-		Library:    libSvc,
-		Scrape:     scrapeSvc,
-		Scheduler:  schedSvc,
-		Backup:     backupSvc,
-		Notify:     notifySvc,
-		PlayState:  playState,
-		Store:      holder,
+		Version:     version,
+		ServerName:  cfg.ServerName,
+		Auth:        authSvc,
+		Library:     libSvc,
+		Scrape:      scrapeSvc,
+		Ratings:     ratingsSvc,
+		Cover:       coverSvc,
+		Fingerprint: fingerprintSvc,
+		Plugins:     pluginMgr,
+		Scheduler:   schedSvc,
+		Backup:      backupSvc,
+		Notify:      notifySvc,
+		PlayState:   playState,
+		Store:       holder,
 		SwitchDB: func(choice, dsn string) error {
 			newStore, err := dbm.open(choice, dsn)
 			if err != nil {
@@ -262,6 +276,7 @@ func run() error {
 	go tgBot.Start(ctx)
 	go func() {
 		<-ctx.Done()
+		pluginMgr.StopAll()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		srv.Shutdown(shutdownCtx)
