@@ -26,14 +26,29 @@ func (s *server) listLibraries(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) createLibrary(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name           string   `json:"name"`
-		Type           string   `json:"type"`
-		Mode           string   `json:"mode"`
-		Paths          []string `json:"paths"`
-		ScrapeLanguage *string  `json:"scrape_language"`
+		Name           string                `json:"name"`
+		Type           string                `json:"type"`
+		Mode           string                `json:"mode"`
+		Paths          []string              `json:"paths"`
+		ScrapeLanguage *string               `json:"scrape_language"`
+		DynamicRules   *library.DynamicRules `json:"dynamic_rules"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+		return
+	}
+	if req.Type == "dynamic" || req.DynamicRules != nil {
+		rules := library.DynamicRules{}
+		if req.DynamicRules != nil {
+			rules = *req.DynamicRules
+		}
+		lib, err := s.deps.Library.CreateDynamicLibrary(req.Name, rules)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.log.Info("dynamic library created", "name", lib.Name)
+		writeJSON(w, http.StatusOK, map[string]any{"library": lib})
 		return
 	}
 	for _, p := range req.Paths {
@@ -58,11 +73,13 @@ func (s *server) updateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name           string   `json:"name"`
-		Type           string   `json:"type"`
-		Mode           string   `json:"mode"`
-		Paths          []string `json:"paths"`
-		ScrapeLanguage *string  `json:"scrape_language"`
+		Name           string                `json:"name"`
+		Type           string                `json:"type"`
+		Mode           string                `json:"mode"`
+		Paths          []string              `json:"paths"`
+		ScrapeLanguage *string               `json:"scrape_language"`
+		DynamicRules   *library.DynamicRules `json:"dynamic_rules"`
+		CoverStyle     *string               `json:"cover_style"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
@@ -79,6 +96,13 @@ func (s *server) updateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if req.DynamicRules != nil {
+		s.deps.Library.SetDynamicRules(id, *req.DynamicRules)
+	}
+	if req.CoverStyle != nil {
+		s.deps.Library.SetCoverStyle(id, *req.CoverStyle)
+	}
+	lib, _ = s.deps.Library.GetLibrary(id)
 	s.log.Info("library updated", "id", lib.ID, "name", lib.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"library": lib})
 }
@@ -189,10 +213,33 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 	if u := currentUser(r); u != nil {
 		userID = u.ID
 	}
+	// Dynamic library: items come from rules across all libraries.
+	if lib, err := s.deps.Library.GetLibrary(libID); err == nil {
+		if rules, ok := library.ParseDynamicRules(lib.DynamicRules); ok {
+			lq := rules.ToQuery(userID, limit, offset)
+			if q.Get("sort") != "" {
+				lq.Sort = q.Get("sort")
+			}
+			if q.Get("genre") != "" {
+				lq.Genre = q.Get("genre")
+			}
+			if year > 0 {
+				lq.Year = year
+			}
+			items, total, err := s.deps.Library.ListItems(lq)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+			return
+		}
+	}
 	items, total, err := s.deps.Library.ListItems(library.ListQuery{
 		LibraryID: libID, Type: q.Get("type"), Search: q.Get("search"),
 		Genre: q.Get("genre"), Studio: q.Get("studio"), Year: year,
-		Sort: q.Get("sort"), Limit: limit, Offset: offset, UserID: userID,
+		Sort: normalizeSort(q.Get("sort")), Limit: limit, Offset: offset, UserID: userID,
+		Merge: q.Get("merge") == "1",
 	})
 	if err != nil {
 		writeErr(w, err)

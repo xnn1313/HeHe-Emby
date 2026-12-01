@@ -17,13 +17,17 @@ import (
 
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/backup"
+	"hehe-emby/internal/cover"
 	"hehe-emby/internal/embyapi"
+	"hehe-emby/internal/fingerprint"
 	"hehe-emby/internal/library"
 	"hehe-emby/internal/logging"
 	"hehe-emby/internal/memlimit"
 	"hehe-emby/internal/notify"
 	"hehe-emby/internal/playstate"
+	"hehe-emby/internal/plugins"
 	"hehe-emby/internal/ratelimit"
+	"hehe-emby/internal/ratings"
 	"hehe-emby/internal/scheduler"
 	"hehe-emby/internal/scrape"
 	"hehe-emby/internal/store"
@@ -36,16 +40,20 @@ var staticFS embed.FS
 // Deps bundles everything the web layer needs.
 // Deps wires the web layer's collaborators.
 type Deps struct {
-	Version    string
-	ServerName string
-	Auth       *auth.Service
-	Library    *library.Service
-	Scrape     *scrape.Service
-	Scheduler  *scheduler.Service
-	Backup     *backup.Service
-	Notify     *notify.Service
-	PlayState  *playstate.Tracker
-	Store      *store.Holder
+	Version     string
+	ServerName  string
+	Auth        *auth.Service
+	Library     *library.Service
+	Scrape      *scrape.Service
+	Ratings     *ratings.Service
+	Cover       *cover.Service
+	Fingerprint *fingerprint.Service
+	Plugins     *plugins.Manager
+	Scheduler   *scheduler.Service
+	Backup      *backup.Service
+	Notify      *notify.Service
+	PlayState   *playstate.Tracker
+	Store       *store.Holder
 	// SwitchDB switches the database backend during setup (sqlite|builtin|external).
 	SwitchDB func(choice, dsn string) error
 	// DBKind reports the active backend: sqlite|postgres-builtin|postgres-external.
@@ -79,6 +87,26 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.requireAuth(s.logout))
 	mux.HandleFunc("GET /api/me", s.requireAuth(s.me))
+	mux.HandleFunc("POST /api/me/password", s.requireAuth(s.changeOwnPassword))
+	mux.HandleFunc("GET /api/me/prefs", s.requireAuth(s.getPrefs))
+	mux.HandleFunc("POST /api/me/prefs", s.requireAuth(s.setPrefs))
+	mux.HandleFunc("POST /api/libraries/dynamic/preview", s.requireAdmin(s.dynamicPreview))
+	mux.HandleFunc("GET /api/libraries/{id}/cover", s.requireAuth(s.libraryCover))
+	mux.HandleFunc("POST /api/libraries/{id}/cover", s.requireAdmin(s.generateCover))
+	mux.HandleFunc("POST /api/libraries/{id}/ratings", s.requireAdmin(s.fetchLibraryRatings))
+	mux.HandleFunc("GET /api/libraries/{id}/ratings-status", s.requireAdmin(s.ratingsStatus))
+	mux.HandleFunc("POST /api/items/{id}/ratings", s.requireAdmin(s.fetchItemRatings))
+	mux.HandleFunc("POST /api/items/{id}/detect-markers", s.requireAdmin(s.detectMarkers))
+	mux.HandleFunc("GET /api/admin/settings/ratings", s.requireAdmin(s.getRatingsSettings))
+	mux.HandleFunc("POST /api/admin/settings/ratings", s.requireAdmin(s.setRatingsSettings))
+	mux.HandleFunc("GET /api/admin/settings/cover", s.requireAdmin(s.getCoverSettings))
+	mux.HandleFunc("POST /api/admin/settings/cover", s.requireAdmin(s.setCoverSettings))
+	mux.HandleFunc("GET /api/admin/plugins", s.requireAdmin(s.listPlugins))
+	mux.HandleFunc("POST /api/admin/plugins/install", s.requireAdmin(s.installPlugin))
+	mux.HandleFunc("POST /api/admin/plugins/{name}/enabled", s.requireAdmin(s.setPluginEnabled))
+	mux.HandleFunc("DELETE /api/admin/plugins/{name}", s.requireAdmin(s.uninstallPlugin))
+	mux.HandleFunc("GET /api/admin/settings/plugins", s.requireAdmin(s.getPluginSettings))
+	mux.HandleFunc("POST /api/admin/settings/plugins", s.requireAdmin(s.setPluginSettings))
 
 	mux.HandleFunc("GET /api/admin/status", s.requireAdmin(s.adminStatus))
 	mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.adminListUsers))
@@ -183,6 +211,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /emby/Items/{id}", s.requireAdmin(s.embyDeleteItem))
 	mux.HandleFunc("GET /emby/Items/{id}/Images/{type}", s.requireAuth(s.itemImage))
 	mux.HandleFunc("POST /emby/Items/{id}/PlaybackInfo", s.requireAuth(s.embyPlaybackInfo))
+	mux.HandleFunc("POST /emby/Items/{id}/SyncMediaInfo", s.requireAdmin(s.syncMediaInfo))
 	mux.HandleFunc("GET /emby/Videos/{id}/{file}", s.requireAuth(s.embyStream))
 	mux.HandleFunc("GET /emby/Videos/{id}/{msid}/Subtitles/{idx}/{file}", s.requireAuth(s.embySubtitle))
 	mux.HandleFunc("POST /emby/Sessions/Playing", s.requireAuth(func(w http.ResponseWriter, r *http.Request) { s.embySessionReport(w, r, 1) }))
@@ -610,6 +639,20 @@ func setSessionCookie(w http.ResponseWriter, token string) {
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: 30 * 24 * 3600,
 	})
+}
+
+// normalizeSort maps UI sort names to library sort keys.
+func normalizeSort(s string) string {
+	switch s {
+	case "year_desc", "year":
+		return "year"
+	case "added", "created":
+		return "created"
+	case "rating":
+		return "rating"
+	default:
+		return "name"
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

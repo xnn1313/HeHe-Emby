@@ -315,6 +315,9 @@ func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
 	if detail.Rating > 0 {
 		dto["CommunityRating"] = detail.Rating
 	}
+	if detail.DoubanRating > 0 {
+		dto["CriticRating"] = detail.DoubanRating
+	}
 	people := []map[string]any{}
 	for _, p := range detail.People {
 		people = append(people, map[string]any{"Id": strconv.FormatInt(p.ID, 10), "Name": p.Name, "Role": p.Character, "Type": p.Role})

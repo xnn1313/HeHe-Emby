@@ -2,6 +2,7 @@ package library
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -34,17 +35,30 @@ func (s *Service) db() *store.DB { return s.store.Get().DB }
 
 // CreateLibrary creates a library with its paths.
 func (s *Service) CreateLibrary(name, typ, mode string, paths []string) (*Library, error) {
-	if typ != "movie" && typ != "series" && typ != "mixed" {
-		return nil, fmt.Errorf("type must be movie, series or mixed")
+	return s.createLibrary(name, typ, mode, paths, "")
+}
+
+// CreateDynamicLibrary creates a rule-based virtual library (no paths).
+func (s *Service) CreateDynamicLibrary(name string, rules DynamicRules) (*Library, error) {
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return nil, err
+	}
+	return s.createLibrary(name, "dynamic", "readonly", nil, string(raw))
+}
+
+func (s *Service) createLibrary(name, typ, mode string, paths []string, dynamicRules string) (*Library, error) {
+	if typ != "movie" && typ != "series" && typ != "mixed" && typ != "dynamic" {
+		return nil, fmt.Errorf("type must be movie, series, mixed or dynamic")
 	}
 	if mode != "normal" && mode != "readonly" {
 		return nil, fmt.Errorf("mode must be normal or readonly")
 	}
-	if strings.TrimSpace(name) == "" || len(paths) == 0 {
+	if strings.TrimSpace(name) == "" || (typ != "dynamic" && len(paths) == 0) {
 		return nil, fmt.Errorf("name and at least one path are required")
 	}
 	now := time.Now().Unix()
-	id, err := s.db().Insert(`INSERT INTO libraries(name, type, mode, created_at) VALUES (?, ?, ?, ?)`, name, typ, mode, now)
+	id, err := s.db().Insert(`INSERT INTO libraries(name, type, mode, dynamic_rules, created_at) VALUES (?, ?, ?, ?, ?)`, name, typ, mode, dynamicRules, now)
 	if err != nil {
 		return nil, err
 	}
@@ -59,8 +73,8 @@ func (s *Service) CreateLibrary(name, typ, mode string, paths []string) (*Librar
 // GetLibrary returns one library with paths and item count.
 func (s *Service) GetLibrary(id int64) (*Library, error) {
 	var l Library
-	err := s.db().QueryRow(`SELECT id, name, type, mode, sort_order, scrape_language, created_at FROM libraries WHERE id = ?`, id).
-		Scan(&l.ID, &l.Name, &l.Type, &l.Mode, &l.SortOrder, &l.ScrapeLanguage, &l.CreatedAt)
+	err := s.db().QueryRow(`SELECT id, name, type, mode, sort_order, scrape_language, dynamic_rules, cover_style, created_at FROM libraries WHERE id = ?`, id).
+		Scan(&l.ID, &l.Name, &l.Type, &l.Mode, &l.SortOrder, &l.ScrapeLanguage, &l.DynamicRules, &l.CoverStyle, &l.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +89,11 @@ func (s *Service) GetLibrary(id int64) (*Library, error) {
 		}
 	}
 	rows.Close()
-	s.db().QueryRow(`SELECT COUNT(*) FROM items WHERE library_id = ? AND type IN ('movie','series')`, id).Scan(&l.ItemCount)
+	if rules, ok := ParseDynamicRules(l.DynamicRules); ok {
+		l.ItemCount, _ = s.DynamicCount(rules)
+	} else {
+		s.db().QueryRow(`SELECT COUNT(*) FROM items WHERE library_id = ? AND type IN ('movie','series')`, id).Scan(&l.ItemCount)
+	}
 	return &l, nil
 }
 
@@ -110,6 +128,22 @@ func (s *Service) ListLibraries() ([]Library, error) {
 	return out, nil
 }
 
+// SetDynamicRules updates a dynamic library's rules.
+func (s *Service) SetDynamicRules(id int64, rules DynamicRules) error {
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	_, err = s.db().Exec(`UPDATE libraries SET dynamic_rules = ? WHERE id = ?`, string(raw), id)
+	return err
+}
+
+// SetCoverStyle updates a library's cover-generation style JSON.
+func (s *Service) SetCoverStyle(id int64, style string) error {
+	_, err := s.db().Exec(`UPDATE libraries SET cover_style = ? WHERE id = ?`, style, id)
+	return err
+}
+
 // UpdateLibrary edits a library's name/type/mode/paths.
 func (s *Service) UpdateLibrary(id int64, name, typ, mode string, paths []string) (*Library, error) {
 	return s.updateLibrary(id, name, typ, mode, nil, paths)
@@ -121,13 +155,13 @@ func (s *Service) UpdateLibraryFull(id int64, name, typ, mode string, scrapeLang
 }
 
 func (s *Service) updateLibrary(id int64, name, typ, mode string, scrapeLanguage *string, paths []string) (*Library, error) {
-	if typ != "movie" && typ != "series" && typ != "mixed" {
-		return nil, fmt.Errorf("type must be movie, series or mixed")
+	if typ != "movie" && typ != "series" && typ != "mixed" && typ != "dynamic" {
+		return nil, fmt.Errorf("type must be movie, series, mixed or dynamic")
 	}
 	if mode != "normal" && mode != "readonly" {
 		return nil, fmt.Errorf("mode must be normal or readonly")
 	}
-	if strings.TrimSpace(name) == "" || len(paths) == 0 {
+	if strings.TrimSpace(name) == "" || (typ != "dynamic" && len(paths) == 0) {
 		return nil, fmt.Errorf("name and at least one path are required")
 	}
 	if scrapeLanguage != nil {
@@ -172,7 +206,8 @@ func scanItem(row interface{ Scan(...any) error }) (*Item, error) {
 	var locked int
 	err := row.Scan(&it.ID, &it.LibraryID, &parent, &series, &it.Type, &it.Name, &it.SortName,
 		&it.Year, &it.Overview, &it.TmdbID, &it.ImdbID, &it.SeasonNumber, &it.EpisodeNumber,
-		&it.PremiereDate, &it.Path, &it.Rating, &it.ScrapedAt, &locked, &it.CreatedAt, &it.UpdatedAt)
+		&it.PremiereDate, &it.Path, &it.Rating, &it.ScrapedAt, &locked, &it.CreatedAt, &it.UpdatedAt,
+		&it.DoubanRating, &it.MDBListRating, &it.DoubanID)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +218,8 @@ func scanItem(row interface{ Scan(...any) error }) (*Item, error) {
 }
 
 const itemCols = `id, library_id, parent_id, series_id, type, name, sort_name, year, overview,
-	tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, rating, scraped_at, locked, created_at, updated_at`
+	tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, rating, scraped_at, locked, created_at, updated_at,
+	douban_rating, mdblist_rating, douban_id`
 
 // ListItems returns filtered items (top-level movies/series by default).
 func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
@@ -218,14 +254,75 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 		where = append(where, "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.kind='studio' AND t.name = ?)")
 		args = append(args, q.Studio)
 	}
+	if q.YearMin > 0 {
+		where = append(where, "i.year >= ?")
+		args = append(args, q.YearMin)
+	}
+	if q.YearMax > 0 {
+		where = append(where, "i.year <= ?")
+		args = append(args, q.YearMax)
+	}
+	if q.RatingMin > 0 {
+		col := "i.rating"
+		switch q.RatingSource {
+		case "douban":
+			col = "i.douban_rating"
+		case "mdblist":
+			col = "i.mdblist_rating"
+		}
+		where = append(where, col+" >= ?")
+		args = append(args, q.RatingMin)
+	}
+	if len(q.GenresAny) > 0 {
+		ph := make([]string, len(q.GenresAny))
+		for i, g := range q.GenresAny {
+			ph[i] = "?"
+			args = append(args, g)
+		}
+		where = append(where, "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.kind='genre' AND t.name IN ("+strings.Join(ph, ",")+"))")
+	}
 	order := "i.sort_name ASC"
 	switch q.Sort {
 	case "year":
 		order = "i.year DESC, i.sort_name ASC"
 	case "created":
 		order = "i.created_at DESC"
+	case "rating":
+		order = "i.rating DESC, i.sort_name ASC"
 	}
 	w := strings.Join(where, " AND ")
+
+	// Cross-library merge: fetch a wide window, dedupe by TMDB id in memory,
+	// then paginate. (Libraries are small enough for this to be exact.)
+	if q.Merge {
+		rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+" FROM items i WHERE "+w+" ORDER BY "+order+" LIMIT 2000", args...)
+		if err != nil {
+			return nil, 0, err
+		}
+		var items []*Item
+		for rows.Next() {
+			it, err := scanItem(rows)
+			if err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			items = append(items, it)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
+		merged, alsoIn := mergeByTMDB(items)
+		total := len(merged)
+		if q.Offset > total {
+			return []ItemSummary{}, total, nil
+		}
+		end := q.Offset + q.Limit
+		if end > total {
+			end = total
+		}
+		return s.summarize(merged[q.Offset:end], q.UserID, alsoIn), total, nil
+	}
 
 	var total int
 	if err := s.db().QueryRow("SELECT COUNT(*) FROM items i WHERE "+w, args...).Scan(&total); err != nil {
@@ -265,6 +362,51 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 		out = append(out, sum)
 	}
 	return out, total, nil
+}
+
+// summarize enriches items with image/version counts and user data.
+func (s *Service) summarize(items []*Item, userID int64, alsoIn map[int64][]int64) []ItemSummary {
+	out := []ItemSummary{}
+	for _, it := range items {
+		sum := ItemSummary{Item: *it}
+		var imgCount, fileCount int
+		s.db().QueryRow(`SELECT COUNT(*) FROM item_images WHERE item_id = ? AND type='Primary'`, it.ID).Scan(&imgCount)
+		s.db().QueryRow(`SELECT COUNT(*) FROM item_files WHERE item_id = ?`, it.ID).Scan(&fileCount)
+		sum.HasPrimary = imgCount > 0
+		sum.Versions = fileCount
+		if userID > 0 {
+			sum.UserData = s.getUserData(userID, it.ID)
+		}
+		if alsoIn != nil {
+			sum.AlsoIn = alsoIn[it.ID]
+		}
+		out = append(out, sum)
+	}
+	return out
+}
+
+// mergeByTMDB collapses items sharing a non-empty TMDB id (same type),
+// keeping the first and recording the other items' library ids.
+func mergeByTMDB(items []*Item) ([]*Item, map[int64][]int64) {
+	seen := map[string]*Item{}
+	alsoIn := map[int64][]int64{}
+	out := []*Item{}
+	for _, it := range items {
+		if it.TmdbID == "" {
+			out = append(out, it)
+			continue
+		}
+		key := it.Type + "|" + it.TmdbID
+		if first, ok := seen[key]; ok {
+			if it.LibraryID != first.LibraryID {
+				alsoIn[first.ID] = append(alsoIn[first.ID], it.LibraryID)
+			}
+			continue
+		}
+		seen[key] = it
+		out = append(out, it)
+	}
+	return out, alsoIn
 }
 
 func prefixCols(prefix, cols string) string {

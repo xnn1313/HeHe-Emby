@@ -12,10 +12,14 @@ import (
 
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/backup"
+	"hehe-emby/internal/cover"
+	"hehe-emby/internal/fingerprint"
 	"hehe-emby/internal/library"
 	"hehe-emby/internal/logging"
 	"hehe-emby/internal/notify"
+	"hehe-emby/internal/plugins"
 	"hehe-emby/internal/ratelimit"
+	"hehe-emby/internal/ratings"
 	"hehe-emby/internal/scheduler"
 	"hehe-emby/internal/scrape"
 	"hehe-emby/internal/store"
@@ -47,9 +51,14 @@ func testHandler(t *testing.T) (http.Handler, string) {
 		return "sqlite", err
 	}, nil)
 	notifySvc := notify.NewService(holder, nil)
+	ratingsSvc := ratings.NewService(holder, libSvc, nil)
+	coverSvc := cover.NewService(holder, libSvc, filepath.Join(dir, "metadata"), nil)
+	fpSvc := fingerprint.NewService(libSvc, nil)
+	pluginMgr := plugins.NewManager(holder, dir, nil)
+	t.Cleanup(pluginMgr.StopAll)
 	h := NewHandler(Deps{
 		Version: "test", ServerName: "Test",
-		Auth: authSvc, Library: libSvc, Scrape: scrapeSvc, Scheduler: schedSvc, Backup: backupSvc, Notify: notifySvc, Store: holder, Logs: logging.New("info", nil),
+		Auth: authSvc, Library: libSvc, Scrape: scrapeSvc, Ratings: ratingsSvc, Cover: coverSvc, Fingerprint: fpSvc, Plugins: pluginMgr, Scheduler: schedSvc, Backup: backupSvc, Notify: notifySvc, Store: holder, Logs: logging.New("info", nil),
 		SwitchDB: func(choice, dsn string) error {
 			if choice != "sqlite" {
 				return fmt.Errorf("db switch not available in tests")
