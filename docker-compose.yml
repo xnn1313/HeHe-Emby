@@ -1,0 +1,15 @@
+services:
+  nova-server:
+    build: .
+    image: nova-server:latest
+    container_name: nova-server
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      - NOVA_SERVER_ADDR=:8096
+      # - NOVA_LOG_LEVEL=debug
+    ports:
+      - "8096:8096"
+    volumes:
+      - ./config:/config
+      # - /media:/media

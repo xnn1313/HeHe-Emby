@@ -1,0 +1,7 @@
+.git
+config
+*.db
+*.db-shm
+*.db-wal
+*.log
+nova-server

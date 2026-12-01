@@ -1,0 +1,4 @@
+-- 0003_scrape: M3 scraping columns
+ALTER TABLE items ADD COLUMN rating REAL NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN scraped_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE people ADD COLUMN image_path TEXT NOT NULL DEFAULT '';

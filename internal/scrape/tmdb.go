@@ -1,0 +1,326 @@
+// Package scrape fetches online metadata (TMDB) and media info (ffprobe)
+// for library items and applies it through the library service.
+package scrape
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// Client is a minimal TMDB API v3 client.
+type Client struct {
+	base      string
+	imageBase string
+	apiKey    string
+	language  string
+	http      *http.Client
+	lastReq   time.Time
+}
+
+// NewClient builds a TMDB client. Base URLs can be overridden with
+// NOVA_TMDB_BASE_URL / NOVA_TMDB_IMAGE_BASE (used by tests).
+func NewClient(apiKey, language string) *Client {
+	return NewClientWithBases(apiKey, language, "", "")
+}
+
+// NewClientWithBases builds a client with explicit base URLs (settings page
+// reverse-proxy addresses). Environment overrides win over explicit bases.
+func NewClientWithBases(apiKey, language, base, imageBase string) *Client {
+	if v := os.Getenv("NOVA_TMDB_BASE_URL"); v != "" {
+		base = v
+	}
+	if base == "" {
+		base = "https://api.themoviedb.org/3"
+	}
+	if v := os.Getenv("NOVA_TMDB_IMAGE_BASE"); v != "" {
+		imageBase = v
+	}
+	if imageBase == "" {
+		imageBase = "https://image.tmdb.org/t/p"
+	}
+	if language == "" {
+		language = "zh-CN"
+	}
+	return &Client{
+		base:      strings.TrimSuffix(base, "/"),
+		imageBase: strings.TrimSuffix(imageBase, "/"),
+		apiKey:    apiKey,
+		language:  language,
+		http:      &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+func (c *Client) get(path string, params url.Values, out any) error {
+	if d := time.Since(c.lastReq); d < 250*time.Millisecond {
+		time.Sleep(250*time.Millisecond - d)
+	}
+	c.lastReq = time.Now()
+	if params == nil {
+		params = url.Values{}
+	}
+	params.Set("language", c.language)
+	u := c.base + path + "?" + params.Encode()
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return err
+	}
+	// v4 read tokens are JWTs (contain dots); v3 keys go in the query.
+	if strings.Contains(c.apiKey, ".") {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	} else {
+		q := req.URL.Query()
+		q.Set("api_key", c.apiKey)
+		req.URL.RawQuery = q.Encode()
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("tmdb %s: status %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// SearchResult is one TMDB search hit (movie or TV).
+type SearchResult struct {
+	ID           int     `json:"id"`
+	Title        string  `json:"title"`
+	Name         string  `json:"name"`
+	ReleaseDate  string  `json:"release_date"`
+	FirstAirDate string  `json:"first_air_date"`
+	Overview     string  `json:"overview"`
+	PosterPath   string  `json:"poster_path"`
+	BackdropPath string  `json:"backdrop_path"`
+	VoteAverage  float64 `json:"vote_average"`
+	Popularity   float64 `json:"popularity"`
+}
+
+// DisplayTitle returns title (movie) or name (TV).
+func (r SearchResult) DisplayTitle() string {
+	if r.Title != "" {
+		return r.Title
+	}
+	return r.Name
+}
+
+// Date returns release/first-air date.
+func (r SearchResult) Date() string {
+	if r.ReleaseDate != "" {
+		return r.ReleaseDate
+	}
+	return r.FirstAirDate
+}
+
+type searchResponse struct {
+	Results []SearchResult `json:"results"`
+}
+
+// SearchMovie searches movies by title (+year when known).
+func (c *Client) SearchMovie(query string, year int) ([]SearchResult, error) {
+	p := url.Values{"query": {query}}
+	if year > 0 {
+		p.Set("year", fmt.Sprint(year))
+	}
+	var out searchResponse
+	if err := c.get("/search/movie", p, &out); err != nil {
+		return nil, err
+	}
+	return out.Results, nil
+}
+
+// SearchTV searches TV shows by title (+year when known).
+func (c *Client) SearchTV(query string, year int) ([]SearchResult, error) {
+	p := url.Values{"query": {query}}
+	if year > 0 {
+		p.Set("first_air_date_year", fmt.Sprint(year))
+	}
+	var out searchResponse
+	if err := c.get("/search/tv", p, &out); err != nil {
+		return nil, err
+	}
+	return out.Results, nil
+}
+
+// Named is a TMDB {id, name} pair.
+type Named struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// CastMember is one credits.cast entry.
+type CastMember struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Character   string `json:"character"`
+	ProfilePath string `json:"profile_path"`
+	Order       int    `json:"order"`
+}
+
+// CrewMember is one credits.crew entry.
+type CrewMember struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Job         string `json:"job"`
+	ProfilePath string `json:"profile_path"`
+}
+
+// Credits holds cast+crew.
+type Credits struct {
+	Cast []CastMember `json:"cast"`
+	Crew []CrewMember `json:"crew"`
+}
+
+// MovieDetails is /movie/{id} with credits appended.
+type MovieDetails struct {
+	ID                  int     `json:"id"`
+	Title               string  `json:"title"`
+	Overview            string  `json:"overview"`
+	ReleaseDate         string  `json:"release_date"`
+	PosterPath          string  `json:"poster_path"`
+	BackdropPath        string  `json:"backdrop_path"`
+	VoteAverage         float64 `json:"vote_average"`
+	ImdbID              string  `json:"imdb_id"`
+	Genres              []Named `json:"genres"`
+	ProductionCompanies []Named `json:"production_companies"`
+	Credits             Credits `json:"credits"`
+}
+
+// MovieDetails fetches one movie with credits.
+func (c *Client) MovieDetails(id int) (*MovieDetails, error) {
+	var out MovieDetails
+	p := url.Values{"append_to_response": {"credits"}}
+	if err := c.get(fmt.Sprintf("/movie/%d", id), p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// TVDetails is /tv/{id} with credits + external ids appended.
+type TVDetails struct {
+	ID           int     `json:"id"`
+	Name         string  `json:"name"`
+	Overview     string  `json:"overview"`
+	FirstAirDate string  `json:"first_air_date"`
+	PosterPath   string  `json:"poster_path"`
+	BackdropPath string  `json:"backdrop_path"`
+	VoteAverage  float64 `json:"vote_average"`
+	Genres       []Named `json:"genres"`
+	Networks     []Named `json:"networks"`
+	Credits      Credits `json:"credits"`
+	ExternalIDs  struct {
+		ImdbID string `json:"imdb_id"`
+	} `json:"external_ids"`
+}
+
+// TVDetails fetches one show with credits.
+func (c *Client) TVDetails(id int) (*TVDetails, error) {
+	var out TVDetails
+	p := url.Values{"append_to_response": {"credits,external_ids"}}
+	if err := c.get(fmt.Sprintf("/tv/%d", id), p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Episode is one episode in a season response.
+type Episode struct {
+	ID            int    `json:"id"`
+	Name          string `json:"name"`
+	Overview      string `json:"overview"`
+	AirDate       string `json:"air_date"`
+	EpisodeNumber int    `json:"episode_number"`
+	SeasonNumber  int    `json:"season_number"`
+	StillPath     string `json:"still_path"`
+}
+
+// SeasonDetails is /tv/{id}/season/{n}.
+type SeasonDetails struct {
+	ID         int       `json:"id"`
+	Name       string    `json:"name"`
+	Overview   string    `json:"overview"`
+	PosterPath string    `json:"poster_path"`
+	Episodes   []Episode `json:"episodes"`
+}
+
+// SeasonDetails fetches one season with episodes.
+func (c *Client) SeasonDetails(tvID, season int) (*SeasonDetails, error) {
+	var out SeasonDetails
+	if err := c.get(fmt.Sprintf("/tv/%d/season/%d", tvID, season), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ImageInfo is one entry of a TMDB /images response.
+type ImageInfo struct {
+	FilePath  string  `json:"file_path"`
+	ISO639    *string `json:"iso_639_1"`
+	VoteAvg   float64 `json:"vote_average"`
+	VoteCount int     `json:"vote_count"`
+}
+
+// ImagesResponse holds posters/backdrops for one title.
+type ImagesResponse struct {
+	Posters   []ImageInfo `json:"posters"`
+	Backdrops []ImageInfo `json:"backdrops"`
+}
+
+// Images fetches image lists for a movie ("movie") or show ("tv"),
+// including textless (null-language) art.
+func (c *Client) Images(kind string, id int) (*ImagesResponse, error) {
+	var out ImagesResponse
+	p := url.Values{"include_image_language": {"null," + c.language + ",en"}}
+	if err := c.get(fmt.Sprintf("/%s/%d/images", kind, id), p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PickTextless returns the best textless image path, or "" if none.
+func PickTextless(images []ImageInfo) string {
+	best := ""
+	bestScore := -1.0
+	for _, im := range images {
+		if im.ISO639 != nil && *im.ISO639 != "" {
+			continue
+		}
+		score := im.VoteAvg*100 + float64(im.VoteCount)
+		if score > bestScore {
+			bestScore = score
+			best = im.FilePath
+		}
+	}
+	return best
+}
+
+// DownloadImage downloads a TMDB image (e.g. size "w780") to dest.
+func (c *Client) DownloadImage(path, size, dest string) error {
+	if path == "" {
+		return fmt.Errorf("empty image path")
+	}
+	u := c.imageBase + "/" + size + path
+	resp, err := c.http.Get(u)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("image %s: status %d", path, resp.StatusCode)
+	}
+	f, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(f, resp.Body)
+	return err
+}
