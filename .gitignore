@@ -1,0 +1,8 @@
+/hehe-emby
+/data/
+/config/
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store

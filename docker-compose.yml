@@ -1,0 +1,15 @@
+services:
+  hehe-emby:
+    build: .
+    image: hehe-emby:latest
+    container_name: hehe-emby
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      - HEHE_SERVER_ADDR=:8096
+      # - HEHE_LOG_LEVEL=debug
+    ports:
+      - "8096:8096"
+    volumes:
+      - ./config:/config
+      # - /media:/media
