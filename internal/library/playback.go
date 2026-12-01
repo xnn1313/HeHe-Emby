@@ -146,7 +146,7 @@ func (s *Service) FileByID(fileID int64) (*ItemFile, error) {
 
 // DeleteItem removes an item (and its subtree) from the database. With
 // deep=true it also deletes the media files from disk; for .strm files with
-// a local target, the target file is deleted too (Nova-style deep delete).
+// a local target, the target file is deleted too (HeHe-Emby-style deep delete).
 // Parent directories are removed when they become empty.
 func (s *Service) DeleteItem(itemID int64, deep bool) error {
 	detail, err := s.GetItem(itemID, 0)

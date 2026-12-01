@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"nova-server/internal/library"
+	"hehe-emby/internal/library"
 )
 
 // --- item lock ---

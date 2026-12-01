@@ -8,9 +8,9 @@ import (
 
 func TestLoadDefaultsAndEnv(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("NOVA_CONFIG_DIR", dir)
-	t.Setenv("NOVA_SERVER_ADDR", ":9999")
-	t.Setenv("NOVA_MEMORY_LIMIT_MB", "512")
+	t.Setenv("HEHE_CONFIG_DIR", dir)
+	t.Setenv("HEHE_SERVER_ADDR", ":9999")
+	t.Setenv("HEHE_MEMORY_LIMIT_MB", "512")
 
 	cfg, err := Load()
 	if err != nil {
@@ -22,7 +22,7 @@ func TestLoadDefaultsAndEnv(t *testing.T) {
 	if cfg.MemoryLimitMB != 512 || cfg.EffectiveMemoryLimitMB() != 512 {
 		t.Errorf("MemoryLimitMB = %d/%d, want 512", cfg.MemoryLimitMB, cfg.EffectiveMemoryLimitMB())
 	}
-	if cfg.DBPath != filepath.Join(dir, "nova.db") {
+	if cfg.DBPath != filepath.Join(dir, "hehe.db") {
 		t.Errorf("DBPath = %q", cfg.DBPath)
 	}
 }
@@ -32,8 +32,8 @@ func TestLoadFileThenEnvWins(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"server_addr":":1111","server_name":"FromFile"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NOVA_CONFIG_DIR", dir)
-	t.Setenv("NOVA_SERVER_ADDR", ":2222")
+	t.Setenv("HEHE_CONFIG_DIR", dir)
+	t.Setenv("HEHE_SERVER_ADDR", ":2222")
 
 	cfg, err := Load()
 	if err != nil {

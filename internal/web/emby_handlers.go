@@ -9,15 +9,15 @@ import (
 	"strconv"
 	"strings"
 
-	"nova-server/internal/auth"
-	"nova-server/internal/library"
-	"nova-server/internal/notify"
-	"nova-server/internal/playstate"
+	"hehe-emby/internal/auth"
+	"hehe-emby/internal/library"
+	"hehe-emby/internal/notify"
+	"hehe-emby/internal/playstate"
 )
 
 // --- Emby-compatible API (M2 playback surface) ---
 
-const embyServerID = "novaserver"
+const embyServerID = "heheemby"
 
 func embyUserDTO(u *auth.User) map[string]any {
 	return map[string]any{
@@ -121,7 +121,7 @@ func (s *server) embySystemInfo(w http.ResponseWriter, r *http.Request) {
 		"LocalAddress":           "",
 		"ServerName":             s.deps.ServerName,
 		"Version":                s.deps.Version,
-		"ProductName":            "NovaServer",
+		"ProductName":            "HeHeEmby",
 		"OperatingSystem":        "Linux",
 		"Id":                     embyServerID,
 		"StartupWizardCompleted": true,
@@ -415,7 +415,7 @@ func (s *server) embyPlaybackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"MediaSources":  s.embyMediaSources(detail),
-		"PlaySessionId": fmt.Sprintf("nova-%d", id),
+		"PlaySessionId": fmt.Sprintf("hehe-%d", id),
 	})
 }
 

@@ -1,4 +1,4 @@
-// Package backup creates and restores Nova server backups (zip archives
+// Package backup creates and restores HeHe-Emby backups (zip archives
 // with a manifest, config and a database snapshot).
 package backup
 
@@ -57,7 +57,7 @@ func (s *Service) Create(includeMetadata bool, keep int) (*Info, error) {
 	if err := os.MkdirAll(s.dir(), 0o755); err != nil {
 		return nil, err
 	}
-	tmpDB, err := os.CreateTemp("", "nova-db-snapshot-*")
+	tmpDB, err := os.CreateTemp("", "hehe-db-snapshot-*")
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (s *Service) Create(includeMetadata bool, keep int) (*Info, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database snapshot: %w", err)
 	}
-	name := "nova-backup-" + time.Now().Format("20060102-150405") + ".zip"
+	name := "hehe-backup-" + time.Now().Format("20060102-150405") + ".zip"
 	zipPath := filepath.Join(s.dir(), name)
 	zf, err := os.Create(zipPath)
 	if err != nil {

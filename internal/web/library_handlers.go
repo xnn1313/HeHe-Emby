@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"nova-server/internal/library"
+	"hehe-emby/internal/library"
 )
 
 // --- libraries ---

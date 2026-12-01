@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"nova-server/internal/auth"
-	"nova-server/internal/memlimit"
-	"nova-server/internal/notify"
-	"nova-server/internal/scheduler"
+	"hehe-emby/internal/auth"
+	"hehe-emby/internal/memlimit"
+	"hehe-emby/internal/notify"
+	"hehe-emby/internal/scheduler"
 )
 
 // --- users (M4) ---

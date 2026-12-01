@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Nova Server</title>
+<title>HeHe-Emby</title>
 <style>
 :root{
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,"Noto Sans SC","Helvetica Neue",Arial,sans-serif;
@@ -145,7 +145,7 @@ video{width:100%;background:#000;border-radius:var(--radius-sm)}
 // ---------- state & helpers ----------
 const $=s=>document.querySelector(s);
 const app=$('#app');
-function token(){return localStorage.getItem('nova_token')||''}
+function token(){return localStorage.getItem('hehe_token')||''}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function api(path,opts={}){
   opts.headers=Object.assign({'Content-Type':'application/json'},opts.headers||{});
@@ -169,8 +169,8 @@ function confirmDlg(title,body,onOk){
   $('#cf-ok').onclick=()=>{closeModal();onOk()};
 }
 // theme
-function applyTheme(){document.documentElement.dataset.theme=localStorage.getItem('nova_theme')||'dark'}
-function toggleTheme(){localStorage.setItem('nova_theme',document.documentElement.dataset.theme==='dark'?'light':'dark');applyTheme()}
+function applyTheme(){document.documentElement.dataset.theme=localStorage.getItem('hehe_theme')||'dark'}
+function toggleTheme(){localStorage.setItem('hehe_theme',document.documentElement.dataset.theme==='dark'?'light':'dark');applyTheme()}
 applyTheme();
 // ---------- router ----------
 let me=null;
@@ -190,14 +190,14 @@ async function render(){
     const {parts,query}=route();
     renderShell(parts,query);
   }catch(e){
-    if(token()){localStorage.removeItem('nova_token');me=null}
+    if(token()){localStorage.removeItem('hehe_token');me=null}
     renderLogin(e.message);
   }
 }
 // ---------- setup / login ----------
 function renderSetup(msg){
   app.innerHTML=`<div class="auth-wrap"><div class="auth-card">
-    <div class="logo"><span class="mark">N</span>Nova Server</div>
+    <div class="logo"><span class="mark">N</span>HeHe-Emby</div>
     <p class="muted small">首次初始化：输入 config/setup_code.txt 里的 6 位初始化码，选数据库，创建管理员。</p>
     ${msg?`<p class="err small">${esc(msg)}</p>`:''}
     <label>初始化码</label><input id="code" placeholder="6 位数字" autocomplete="off">
@@ -216,12 +216,12 @@ function renderSetup(msg){
 async function doSetup(){
   try{
     const j=await api('/api/setup',{method:'POST',body:JSON.stringify({code:$('#code').value,username:$('#u').value,password:$('#p').value,database:$('#db').value,pg_dsn:$('#dsn').value})});
-    localStorage.setItem('nova_token',j.token);me=null;nav('/');render();
+    localStorage.setItem('hehe_token',j.token);me=null;nav('/');render();
   }catch(e){renderSetup(e.message)}
 }
 function renderLogin(msg){
   app.innerHTML=`<div class="auth-wrap"><div class="auth-card">
-    <div class="logo"><span class="mark">N</span>Nova Server</div>
+    <div class="logo"><span class="mark">N</span>HeHe-Emby</div>
     <p class="muted small">登录你的媒体服务器</p>
     ${msg?`<p class="err small">${esc(msg)}</p>`:''}
     <label>用户名</label><input id="u" placeholder="用户名" autocomplete="username">
@@ -232,10 +232,10 @@ function renderLogin(msg){
 async function doLogin(){
   try{
     const j=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('#u').value,password:$('#p').value})});
-    localStorage.setItem('nova_token',j.token);me=null;nav('/');render();
+    localStorage.setItem('hehe_token',j.token);me=null;nav('/');render();
   }catch(e){renderLogin(e.message)}
 }
-function logout(){localStorage.removeItem('nova_token');me=null;nav('/login');render()}
+function logout(){localStorage.removeItem('hehe_token');me=null;nav('/login');render()}
 // ---------- shell ----------
 function navItem(path,ico,label,active){return `<div class="nav-item ${active?'active':''}" onclick="nav('${path}')"><span class="ico">${ico}</span>${label}</div>`}
 function renderShell(parts,query){
@@ -244,7 +244,7 @@ function renderShell(parts,query){
   const active=p=>page===p||(p==='libraries'&&(page==='library'||page==='item'||page==='person'));
   app.innerHTML=`<div id="shell">
     <aside id="sidebar">
-      <div class="logo"><span class="mark">N</span>Nova Server</div>
+      <div class="logo"><span class="mark">N</span>HeHe-Emby</div>
       <div class="nav-group"><div class="nav-title">浏览</div>
         ${navItem('/','⌂','首页',page==='home')}
         ${navItem('/libraries','▦','媒体库',active('libraries'))}
@@ -911,7 +911,7 @@ async function loadLogs(){
 }
 function downloadLogs(){
   fetch('/api/admin/logs/download',{headers:{'Authorization':'Bearer '+token()}}).then(r=>r.blob()).then(b=>{
-    const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='nova.log';a.click();
+    const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='hehe.log';a.click();
   }).catch(e=>toast(e.message));
 }
 async function admSystem(c){

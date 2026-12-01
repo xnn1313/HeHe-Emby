@@ -1,4 +1,4 @@
-module nova-server
+module hehe-emby
 
 go 1.24
 

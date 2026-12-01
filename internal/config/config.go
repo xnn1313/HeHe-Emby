@@ -1,4 +1,4 @@
-// Package config loads nova-server configuration from a JSON file in the
+// Package config loads hehe-emby configuration from a JSON file in the
 // config directory, with environment variables taking precedence.
 package config
 
@@ -19,7 +19,7 @@ type Config struct {
 	ServerAddr string `json:"server_addr"`
 	// ServerName is shown to clients.
 	ServerName string `json:"server_name"`
-	// DBPath is the SQLite file path; empty means <ConfigDir>/nova.db.
+	// DBPath is the SQLite file path; empty means <ConfigDir>/hehe.db.
 	DBPath string `json:"db_path"`
 	// Database selects the backend: sqlite | builtin | external.
 	Database string `json:"database"`
@@ -45,7 +45,7 @@ type Config struct {
 func Default() *Config {
 	return &Config{
 		ServerAddr:     ":8096",
-		ServerName:     "NovaServer",
+		ServerName:     "HeHeEmby",
 		Database:       "sqlite",
 		PGPort:         5432,
 		LogLevel:       "info",
@@ -55,11 +55,11 @@ func Default() *Config {
 	}
 }
 
-// Load reads <dir>/config.json if present, then applies NOVA_* env overrides.
-// dir comes from NOVA_CONFIG_DIR or defaults to ./config.
+// Load reads <dir>/config.json if present, then applies HEHE_* env overrides.
+// dir comes from HEHE_CONFIG_DIR or defaults to ./config.
 func Load() (*Config, error) {
 	cfg := Default()
-	dir := os.Getenv("NOVA_CONFIG_DIR")
+	dir := os.Getenv("HEHE_CONFIG_DIR")
 	if dir == "" {
 		dir = "config"
 	}
@@ -75,46 +75,46 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	if v := os.Getenv("NOVA_SERVER_ADDR"); v != "" {
+	if v := os.Getenv("HEHE_SERVER_ADDR"); v != "" {
 		cfg.ServerAddr = v
 	}
-	if v := os.Getenv("NOVA_SERVER_NAME"); v != "" {
+	if v := os.Getenv("HEHE_SERVER_NAME"); v != "" {
 		cfg.ServerName = v
 	}
-	if v := os.Getenv("NOVA_DB_PATH"); v != "" {
+	if v := os.Getenv("HEHE_DB_PATH"); v != "" {
 		cfg.DBPath = v
 	}
-	if v := os.Getenv("NOVA_DATABASE"); v != "" {
+	if v := os.Getenv("HEHE_DATABASE"); v != "" {
 		cfg.Database = v
 	}
-	if v := os.Getenv("NOVA_PG_DSN"); v != "" {
+	if v := os.Getenv("HEHE_PG_DSN"); v != "" {
 		cfg.PGDSN = v
 	}
-	if v := os.Getenv("NOVA_PG_PORT"); v != "" {
+	if v := os.Getenv("HEHE_PG_PORT"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return nil, fmt.Errorf("NOVA_PG_PORT: %w", err)
+			return nil, fmt.Errorf("HEHE_PG_PORT: %w", err)
 		}
 		cfg.PGPort = n
 	}
-	if v := os.Getenv("NOVA_PG_DATA_DIR"); v != "" {
+	if v := os.Getenv("HEHE_PG_DATA_DIR"); v != "" {
 		cfg.PGDataDir = v
 	}
-	if v := os.Getenv("NOVA_PG_BIN_DIR"); v != "" {
+	if v := os.Getenv("HEHE_PG_BIN_DIR"); v != "" {
 		cfg.PGBinDir = v
 	}
-	if v := os.Getenv("NOVA_LOG_LEVEL"); v != "" {
+	if v := os.Getenv("HEHE_LOG_LEVEL"); v != "" {
 		cfg.LogLevel = strings.ToLower(v)
 	}
-	if v := os.Getenv("NOVA_MEMORY_LIMIT_MB"); v != "" {
+	if v := os.Getenv("HEHE_MEMORY_LIMIT_MB"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return nil, fmt.Errorf("NOVA_MEMORY_LIMIT_MB: %w", err)
+			return nil, fmt.Errorf("HEHE_MEMORY_LIMIT_MB: %w", err)
 		}
 		cfg.MemoryLimitMB = n
 	}
 	if cfg.DBPath == "" {
-		cfg.DBPath = filepath.Join(dir, "nova.db")
+		cfg.DBPath = filepath.Join(dir, "hehe.db")
 	}
 	if cfg.Database == "" {
 		cfg.Database = "sqlite"

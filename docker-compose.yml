@@ -1,13 +1,13 @@
 services:
-  nova-server:
+  hehe-emby:
     build: .
-    image: nova-server:latest
-    container_name: nova-server
+    image: hehe-emby:latest
+    container_name: hehe-emby
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
-      - NOVA_SERVER_ADDR=:8096
-      # - NOVA_LOG_LEVEL=debug
+      - HEHE_SERVER_ADDR=:8096
+      # - HEHE_LOG_LEVEL=debug
     ports:
       - "8096:8096"
     volumes:

@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"nova-server/internal/unhandled"
+	"hehe-emby/internal/unhandled"
 )
 
 // Handler serves /emby/* routes.
@@ -26,9 +26,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"LocalAddress":           "",
 			"ServerName":             h.ServerName,
 			"Version":                h.Version,
-			"ProductName":            "NovaServer",
+			"ProductName":            "HeHeEmby",
 			"OperatingSystem":        "Linux",
-			"Id":                     "novaserver",
+			"Id":                     "heheemby",
 			"StartupWizardCompleted": true,
 		})
 	default:

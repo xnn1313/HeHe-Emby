@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 // ErrSetupDone means an admin already exists; setup is closed.
@@ -310,7 +310,7 @@ func (s *Service) CreateAPIKey(name string, createdBy int64) (string, *APIKey, e
 	if err != nil {
 		return "", nil, err
 	}
-	full := "nova_" + secret
+	full := "hehe_" + secret
 	prefix := full[:12]
 	now := time.Now().Unix()
 	id, err := s.st().DB.Insert(`INSERT INTO api_keys(name, key_hash, key_prefix, created_by, created_at) VALUES (?, ?, ?, ?, ?)`,

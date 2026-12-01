@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 // Event types.
@@ -158,7 +158,7 @@ func (s *Service) sendTelegram(tg Telegram, text string) {
 
 // Test sends a test notification synchronously-ish.
 func (s *Service) Test() {
-	s.dispatch(EventTest, "Nova 测试通知", "通知通道正常")
+	s.dispatch(EventTest, "HeHe-Emby 测试通知", "通知通道正常")
 }
 
 func contains(list []string, v string) bool {

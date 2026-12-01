@@ -24,7 +24,7 @@ type Client struct {
 }
 
 // NewClient builds a TMDB client. Base URLs can be overridden with
-// NOVA_TMDB_BASE_URL / NOVA_TMDB_IMAGE_BASE (used by tests).
+// HEHE_TMDB_BASE_URL / HEHE_TMDB_IMAGE_BASE (used by tests).
 func NewClient(apiKey, language string) *Client {
 	return NewClientWithBases(apiKey, language, "", "")
 }
@@ -32,13 +32,13 @@ func NewClient(apiKey, language string) *Client {
 // NewClientWithBases builds a client with explicit base URLs (settings page
 // reverse-proxy addresses). Environment overrides win over explicit bases.
 func NewClientWithBases(apiKey, language, base, imageBase string) *Client {
-	if v := os.Getenv("NOVA_TMDB_BASE_URL"); v != "" {
+	if v := os.Getenv("HEHE_TMDB_BASE_URL"); v != "" {
 		base = v
 	}
 	if base == "" {
 		base = "https://api.themoviedb.org/3"
 	}
-	if v := os.Getenv("NOVA_TMDB_IMAGE_BASE"); v != "" {
+	if v := os.Getenv("HEHE_TMDB_IMAGE_BASE"); v != "" {
 		imageBase = v
 	}
 	if imageBase == "" {

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"nova-server/internal/scrape"
+	"hehe-emby/internal/scrape"
 )
 
 // --- scrape settings ---

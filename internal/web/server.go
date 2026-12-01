@@ -15,19 +15,19 @@ import (
 	"sync"
 	"time"
 
-	"nova-server/internal/auth"
-	"nova-server/internal/backup"
-	"nova-server/internal/embyapi"
-	"nova-server/internal/library"
-	"nova-server/internal/logging"
-	"nova-server/internal/memlimit"
-	"nova-server/internal/notify"
-	"nova-server/internal/playstate"
-	"nova-server/internal/ratelimit"
-	"nova-server/internal/scheduler"
-	"nova-server/internal/scrape"
-	"nova-server/internal/store"
-	"nova-server/internal/unhandled"
+	"hehe-emby/internal/auth"
+	"hehe-emby/internal/backup"
+	"hehe-emby/internal/embyapi"
+	"hehe-emby/internal/library"
+	"hehe-emby/internal/logging"
+	"hehe-emby/internal/memlimit"
+	"hehe-emby/internal/notify"
+	"hehe-emby/internal/playstate"
+	"hehe-emby/internal/ratelimit"
+	"hehe-emby/internal/scheduler"
+	"hehe-emby/internal/scrape"
+	"hehe-emby/internal/store"
+	"hehe-emby/internal/unhandled"
 )
 
 //go:embed static/index.html
@@ -411,7 +411,7 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	if token := bearerToken(r); token != "" {
 		s.deps.Auth.Logout(token)
 	}
-	http.SetCookie(w, &http.Cookie{Name: "nova_session", Value: "", Path: "/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "hehe_session", Value: "", Path: "/", MaxAge: -1})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -476,7 +476,7 @@ func (s *server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) downloadLogs(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Disposition", `attachment; filename="nova.log"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="hehe.log"`)
 	if path := s.deps.Logs.LogFilePath(); path != "" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.ServeFile(w, r, path)
@@ -585,7 +585,7 @@ func bearerToken(r *http.Request) string {
 	if t := r.Header.Get("X-Emby-Token"); t != "" {
 		return t
 	}
-	if c, err := r.Cookie("nova_session"); err == nil {
+	if c, err := r.Cookie("hehe_session"); err == nil {
 		return c.Value
 	}
 	if t := r.URL.Query().Get("api_key"); t != "" {
@@ -595,7 +595,7 @@ func bearerToken(r *http.Request) string {
 }
 
 func apiKeyFrom(r *http.Request) string {
-	if k := r.Header.Get("X-Nova-Api-Key"); k != "" {
+	if k := r.Header.Get("X-HeHe-Api-Key"); k != "" {
 		return k
 	}
 	if k := r.Header.Get("X-Emby-Token"); k != "" {
@@ -606,7 +606,7 @@ func apiKeyFrom(r *http.Request) string {
 
 func setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: "nova_session", Value: token, Path: "/",
+		Name: "hehe_session", Value: token, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: 30 * 24 * 3600,
 	})

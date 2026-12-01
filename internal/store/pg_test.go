@@ -20,11 +20,11 @@ func TestRebind(t *testing.T) {
 	}
 }
 
-// TestPostgresStore runs when NOVA_TEST_PG_DSN points at a scratch database.
+// TestPostgresStore runs when HEHE_TEST_PG_DSN points at a scratch database.
 func TestPostgresStore(t *testing.T) {
-	dsn := os.Getenv("NOVA_TEST_PG_DSN")
+	dsn := os.Getenv("HEHE_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("NOVA_TEST_PG_DSN not set")
+		t.Skip("HEHE_TEST_PG_DSN not set")
 	}
 	raw, err := sql.Open("pgx", dsn)
 	if err != nil {

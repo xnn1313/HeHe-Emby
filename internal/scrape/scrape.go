@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strconv"
 
-	"nova-server/internal/library"
-	"nova-server/internal/store"
+	"hehe-emby/internal/library"
+	"hehe-emby/internal/store"
 )
 
 // Settings keys.

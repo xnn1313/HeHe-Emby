@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"nova-server/internal/notify"
-	"nova-server/internal/store"
+	"hehe-emby/internal/notify"
+	"hehe-emby/internal/store"
 )
 
 // Deps are the command implementations wired by main.
@@ -54,12 +54,12 @@ type pendingAction struct {
 	expires   time.Time
 }
 
-// New builds a bot. API base can be overridden with NOVA_TG_API_BASE.
+// New builds a bot. API base can be overridden with HEHE_TG_API_BASE.
 func New(holder *store.Holder, n *notify.Service, deps Deps, log *slog.Logger) *Bot {
 	if log == nil {
 		log = slog.Default()
 	}
-	base := os.Getenv("NOVA_TG_API_BASE")
+	base := os.Getenv("HEHE_TG_API_BASE")
 	if base == "" {
 		base = "https://api.telegram.org"
 	}

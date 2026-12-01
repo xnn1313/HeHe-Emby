@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 func writeFile(t *testing.T, path, content string) {

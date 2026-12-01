@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"nova-server/internal/auth"
-	"nova-server/internal/backup"
-	"nova-server/internal/library"
-	"nova-server/internal/logging"
-	"nova-server/internal/notify"
-	"nova-server/internal/ratelimit"
-	"nova-server/internal/scheduler"
-	"nova-server/internal/scrape"
-	"nova-server/internal/store"
-	"nova-server/internal/unhandled"
+	"hehe-emby/internal/auth"
+	"hehe-emby/internal/backup"
+	"hehe-emby/internal/library"
+	"hehe-emby/internal/logging"
+	"hehe-emby/internal/notify"
+	"hehe-emby/internal/ratelimit"
+	"hehe-emby/internal/scheduler"
+	"hehe-emby/internal/scrape"
+	"hehe-emby/internal/store"
+	"hehe-emby/internal/unhandled"
 )
 
 func testHandler(t *testing.T) (http.Handler, string) {
@@ -136,7 +136,7 @@ func TestSetupLoginAPIKeyFlow(t *testing.T) {
 	}
 	secret, _ := out["api_key"].(string)
 	req := httptest.NewRequest("GET", "/api/admin/status", nil)
-	req.Header.Set("X-Nova-Api-Key", secret)
+	req.Header.Set("X-HeHe-Api-Key", secret)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {

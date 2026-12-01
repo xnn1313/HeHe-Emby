@@ -8,7 +8,7 @@ import (
 )
 
 func TestRotatingWriter(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nova.log")
+	path := filepath.Join(t.TempDir(), "hehe.log")
 	w, err := newRotatingWriter(path, 100, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestRotatingWriter(t *testing.T) {
 }
 
 func TestManagerFileAndRing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "logs", "nova.log")
+	path := filepath.Join(t.TempDir(), "logs", "hehe.log")
 	m, err := NewWithFile("info", map[string]string{"noisy": "error"}, path)
 	if err != nil {
 		t.Fatal(err)

@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 func TestSchedulerRun(t *testing.T) {

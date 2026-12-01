@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"nova-server/internal/notify"
-	"nova-server/internal/store"
+	"hehe-emby/internal/notify"
+	"hehe-emby/internal/store"
 )
 
 type fakeTG struct {
@@ -74,7 +74,7 @@ func TestBotCommands(t *testing.T) {
 	fake := &fakeTG{}
 	srv := httptest.NewServer(fake.handler())
 	defer srv.Close()
-	t.Setenv("NOVA_TG_API_BASE", srv.URL)
+	t.Setenv("HEHE_TG_API_BASE", srv.URL)
 
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))

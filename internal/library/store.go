@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 // Service is the library data + scan service.

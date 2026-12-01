@@ -1,5 +1,5 @@
 // Package pgmanager runs a built-in PostgreSQL server as a child process
-// (Nova-style): initdb on first use, start, wait ready, ensure the app
+// (HeHe-Emby-style): initdb on first use, start, wait ready, ensure the app
 // database exists, and stop cleanly on shutdown. When the parent runs as
 // root, PostgreSQL runs as the postgres system user (it refuses root).
 package pgmanager
@@ -26,9 +26,9 @@ type Config struct {
 	DataDir  string // PG data directory (e.g. <config>/pgdata)
 	BinDir   string // directory with initdb/postgres; "" = auto-detect
 	Port     int    // loopback port (default 5432)
-	Password string // password for the nova superuser
+	Password string // password for the hehe superuser
 	LogFile  string // postgres stdout/stderr log; "" = discard
-	Database string // app database name (default "nova")
+	Database string // app database name (default "hehe")
 }
 
 // Manager owns the running postgres child process.
@@ -46,7 +46,7 @@ func Start(cfg Config, log *slog.Logger) (*Manager, string, error) {
 		cfg.Port = 5432
 	}
 	if cfg.Database == "" {
-		cfg.Database = "nova"
+		cfg.Database = "hehe"
 	}
 	m := &Manager{cfg: cfg, log: log}
 
@@ -117,7 +117,7 @@ func (m *Manager) Stop() error {
 func (m *Manager) buildDSN(db string) string {
 	u := &url.URL{
 		Scheme:   "postgres",
-		User:     url.UserPassword("nova", m.cfg.Password),
+		User:     url.UserPassword("hehe", m.cfg.Password),
 		Host:     net.JoinHostPort("127.0.0.1", strconv.Itoa(m.cfg.Port)),
 		Path:     "/" + db,
 		RawQuery: "sslmode=disable",
@@ -127,7 +127,7 @@ func (m *Manager) buildDSN(db string) string {
 
 func (m *Manager) initdb(binDir string, cred *syscall.Credential) error {
 	m.log.Info("initializing built-in postgresql data directory", "dir", m.cfg.DataDir)
-	pwFile, err := os.CreateTemp("", "nova-pgpw-*")
+	pwFile, err := os.CreateTemp("", "hehe-pgpw-*")
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func (m *Manager) initdb(binDir string, cred *syscall.Credential) error {
 	}
 	cmd := exec.Command(filepath.Join(binDir, "initdb"),
 		"-D", m.cfg.DataDir,
-		"-U", "nova",
+		"-U", "hehe",
 		"--encoding=UTF8",
 		"--auth-host=scram-sha-256",
 		"--auth-local=trust",

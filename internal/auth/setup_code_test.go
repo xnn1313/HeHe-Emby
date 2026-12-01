@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 func TestVerifySetupCodeFullWidth(t *testing.T) {

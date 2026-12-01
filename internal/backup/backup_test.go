@@ -5,12 +5,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 func TestBackupCreateAndStage(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "nova.db"))
+	st, err := store.Open(filepath.Join(dir, "hehe.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

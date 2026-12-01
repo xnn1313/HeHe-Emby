@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"nova-server/internal/library"
-	"nova-server/internal/store"
+	"hehe-emby/internal/library"
+	"hehe-emby/internal/store"
 )
 
 func fakeTMDB(t *testing.T) *httptest.Server {
@@ -47,8 +47,8 @@ func fakeTMDB(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/w185/", img)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	t.Setenv("NOVA_TMDB_BASE_URL", srv.URL)
-	t.Setenv("NOVA_TMDB_IMAGE_BASE", srv.URL)
+	t.Setenv("HEHE_TMDB_BASE_URL", srv.URL)
+	t.Setenv("HEHE_TMDB_IMAGE_BASE", srv.URL)
 	return srv
 }
 

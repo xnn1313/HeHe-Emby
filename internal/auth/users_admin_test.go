@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"nova-server/internal/store"
+	"hehe-emby/internal/store"
 )
 
 func TestUserAdmin(t *testing.T) {

@@ -4,4 +4,4 @@ config
 *.db-shm
 *.db-wal
 *.log
-nova-server
+hehe-emby
