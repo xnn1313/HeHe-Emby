@@ -39,8 +39,11 @@ type ScrapeData struct {
 	Genres      []string
 	Studios     []string
 	People      []ScrapedPerson
-	Images      map[string]string // image type -> local file path
-	Force       bool              // replace existing images/tags/people
+	Images      map[string]string // image type -> local file path (or remote URL in link mode)
+	// ExtraImages carries additional images of a type beyond the
+	// primary one (batch 3 maxBackdrops): type -> more paths/URLs.
+	ExtraImages map[string][]string
+	Force       bool // replace existing images/tags/people
 }
 
 // ApplyScrape writes fetched metadata into an item.
@@ -137,6 +140,19 @@ func (s *Service) ApplyScrape(itemID int64, d ScrapeData) error {
 			s.db().Exec(`DELETE FROM item_images WHERE item_id = ? AND type = ?`, itemID, typ)
 		}
 		s.db().Exec(`INSERT INTO item_images(item_id, type, path) VALUES (?, ?, ?) ON CONFLICT(item_id, type, path) DO NOTHING`, itemID, typ, path)
+	}
+	for typ, paths := range d.ExtraImages {
+		var existing int
+		s.db().QueryRow(`SELECT COUNT(*) FROM item_images WHERE item_id = ? AND type = ?`, itemID, typ).Scan(&existing)
+		if existing > 0 && !d.Force {
+			continue
+		}
+		for _, path := range paths {
+			if path == "" {
+				continue
+			}
+			s.db().Exec(`INSERT INTO item_images(item_id, type, path) VALUES (?, ?, ?) ON CONFLICT(item_id, type, path) DO NOTHING`, itemID, typ, path)
+		}
 	}
 	return nil
 }

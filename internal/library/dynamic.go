@@ -1,6 +1,9 @@
 package library
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // DynamicRules describes a rule-based virtual library.
 type DynamicRules struct {
@@ -57,6 +60,7 @@ func (s *Service) DynamicCountVisible(r DynamicRules, visible []int64, restricte
 
 // SetRatings stores external ratings for an item (0 = leave unchanged per field via pointers).
 func (s *Service) SetRatings(itemID int64, douban *float64, mdblist *float64, doubanID *string) error {
+	defer s.db().Exec(`UPDATE items SET ratings_updated_at = ? WHERE id = ?`, time.Now().Unix(), itemID)
 	if douban != nil {
 		if _, err := s.db().Exec(`UPDATE items SET douban_rating = ? WHERE id = ?`, *douban, itemID); err != nil {
 			return err

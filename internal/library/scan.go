@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hehe-emby/internal/settings"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1028,10 +1029,12 @@ func (s *Service) prepareFiles(lib *Library, found []foundFile, existing map[str
 			changed = append(changed, f)
 		}
 	}
-	run(changed, func(f foundFile, p *filePrep) {
-		isStrm := strings.EqualFold(filepath.Ext(f.path), ".strm")
-		p.mediainfo, p.bitrate, p.sidecarInvalid = readSidecarMediainfo(f, isStrm, opts)
-	})
+	if settings.Bool(s.store, "mediaInfoRead") {
+		run(changed, func(f foundFile, p *filePrep) {
+			isStrm := strings.EqualFold(filepath.Ext(f.path), ".strm")
+			p.mediainfo, p.bitrate, p.sidecarInvalid = readSidecarMediainfo(f, isStrm, opts)
+		})
+	}
 	return prep
 }
 
@@ -1088,7 +1091,9 @@ func (s *Service) upsertFile(exec executor, lib *Library, itemID int64, f foundF
 	if prep == nil {
 		prep = &filePrep{}
 		prep.fingerprint, prep.target = fileFingerprint(f.path, isStrm, opts)
-		prep.mediainfo, prep.bitrate, prep.sidecarInvalid = readSidecarMediainfo(f, isStrm, opts)
+		if settings.Bool(s.store, "mediaInfoRead") {
+			prep.mediainfo, prep.bitrate, prep.sidecarInvalid = readSidecarMediainfo(f, isStrm, opts)
+		}
 	}
 	fingerprint, target := prep.fingerprint, prep.target
 	old, known := existing[f.path]

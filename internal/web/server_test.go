@@ -61,7 +61,7 @@ func testHandlerWithLibrary(t *testing.T) (http.Handler, string, *library.Servic
 	notifySvc := notify.NewService(holder, nil)
 	ratingsSvc := ratings.NewService(holder, libSvc, nil)
 	coverSvc := cover.NewService(holder, libSvc, filepath.Join(dir, "metadata"), nil)
-	fpSvc := fingerprint.NewService(libSvc, nil)
+	fpSvc := fingerprint.NewService(holder, libSvc, nil)
 	pluginMgr := plugins.NewManager(holder, dir, nil)
 	t.Cleanup(pluginMgr.StopAll)
 	h := NewHandler(Deps{

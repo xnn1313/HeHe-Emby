@@ -43,6 +43,7 @@ func fakeTMDB(t *testing.T) *httptest.Server {
 		w.Write([]byte("\xff\xd8\xff\xe0fake-jpeg"))
 	}
 	mux.HandleFunc("/w780/", img)
+	mux.HandleFunc("/original/", img)
 	mux.HandleFunc("/w1280/", img)
 	mux.HandleFunc("/w185/", img)
 	srv := httptest.NewServer(mux)

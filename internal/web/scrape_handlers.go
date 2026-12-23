@@ -25,6 +25,7 @@ func (s *server) getScrapeSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tmdb_api_key_set":       key != "",
 		"tmdb_api_key":           masked,
+		"tmdb_api_key_masked":    masked,
 		"tmdb_language":          lang,
 		"tmdb_base_url":          base,
 		"tmdb_image_base":        imgBase,
@@ -281,6 +282,10 @@ func (s *server) personImage(w http.ResponseWriter, r *http.Request) {
 	path, err := s.deps.Library.PersonImagePath(id)
 	if err != nil || path == "" {
 		http.NotFound(w, r)
+		return
+	}
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		http.Redirect(w, r, path, http.StatusFound)
 		return
 	}
 	maxWidth, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))

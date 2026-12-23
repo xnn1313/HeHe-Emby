@@ -35,13 +35,14 @@ import (
 	"hehe-emby/internal/ratings"
 	"hehe-emby/internal/scheduler"
 	"hehe-emby/internal/scrape"
+	"hehe-emby/internal/settings"
 	"hehe-emby/internal/store"
 	"hehe-emby/internal/tgbot"
 	"hehe-emby/internal/unhandled"
 	"hehe-emby/internal/web"
 )
 
-const version = "0.16.0"
+const version = "0.17.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -113,13 +114,17 @@ func run() error {
 		log.Info("first run: open the web UI and enter this setup code", "setup_code", code, "file", cfg.SetupCodePath())
 	}
 
+	// Batch 3: record restart-apply setting values as booted, so the
+	// settings UI can flag pending-restart changes.
+	settings.SnapshotBoot(holder)
+
 	libSvc := library.NewService(holder)
 	libSvc.MetadataDir = filepath.Join(cfg.ConfigDir, "metadata")
 	libSvc.ImageCacheDir = filepath.Join(cfg.ConfigDir, "imagecache")
 	scrapeSvc := scrape.NewService(holder, libSvc, filepath.Join(cfg.ConfigDir, "metadata"), log)
 	ratingsSvc := ratings.NewService(holder, libSvc, logs.Logger("ratings"))
 	coverSvc := cover.NewService(holder, libSvc, filepath.Join(cfg.ConfigDir, "metadata"), logs.Logger("cover"))
-	fingerprintSvc := fingerprint.NewService(libSvc, logs.Logger("fingerprint"))
+	fingerprintSvc := fingerprint.NewService(holder, libSvc, logs.Logger("fingerprint"))
 	pluginMgr := plugins.NewManager(holder, cfg.ConfigDir, logs.Logger("plugins"))
 	notifySvc := notify.NewService(holder, logs.Logger("notify"))
 	notifySvc.OnEvent = pluginMgr.Dispatch
@@ -562,8 +567,28 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 				fmt.Sprintf("library:%d", l.ID),
 				map[string]any{"library_id": l.ID, "added": scan.Added, "updated": scan.Updated, "removed": scan.Removed, "status": scan.Status})
 			progress((i + 1) * 100 / max(1, len(libs)))
-			if auto, _ := st.GetSetting(notify.SettingAutoScrape); auto != "0" && scrapeSvc.Configured() {
-				scrapeSvc.ScrapeLibrary(l.ID, false, nil)
+			// Refresh mode: library options.refreshScan wins when set
+			// to quick/full; otherwise the global embyRefreshScan;
+			// legacy auto-scrape toggle still gates quick mode.
+			mode := l.Options.RefreshScan
+			if mode == "" || mode == "none" {
+				if g := settings.Str(holder, "embyRefreshScan"); g != "" {
+					mode = g
+				}
+			}
+			if scrapeSvc.Configured() {
+				switch mode {
+				case "full":
+					scrapeSvc.ScrapeLibrary(l.ID, true, nil)
+				case "quick":
+					if auto, _ := st.GetSetting(notify.SettingAutoScrape); auto != "0" {
+						scrapeSvc.ScrapeLibrary(l.ID, false, nil)
+					}
+				default: // none: legacy auto-scrape behavior
+					if auto, _ := st.GetSetting(notify.SettingAutoScrape); auto != "0" {
+						scrapeSvc.ScrapeLibrary(l.ID, false, nil)
+					}
+				}
 			}
 		}
 		if added > 0 {

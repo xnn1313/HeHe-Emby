@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"hehe-emby/internal/settings"
 	"hehe-emby/internal/store"
 )
 
@@ -333,6 +334,11 @@ func (s *Service) Start(ctx context.Context) {
 }
 
 func (s *Service) tick() {
+	// Batch 3 pauseJobs: scheduled runs do not start while paused
+	// (manual RunNow is an explicit admin action and still works).
+	if settings.Paused(s.holder, "pauseJobs") {
+		return
+	}
 	tasks, err := s.ListTasks()
 	if err != nil {
 		return

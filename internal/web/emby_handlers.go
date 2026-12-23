@@ -128,7 +128,7 @@ func embyUserDataDTO(ud *library.UserData) map[string]any {
 	return out
 }
 
-func embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[string]any {
+func (s *server) embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[string]any {
 	dto := map[string]any{
 		"Id":             strconv.FormatInt(it.ID, 10),
 		"Name":           it.Name,
@@ -169,8 +169,8 @@ func embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[str
 	if providerIds := embyProviderIdsMap(itemIDs); providerIds != nil {
 		dto["ProviderIds"] = providerIds
 	}
-	if it.Rating > 0 {
-		dto["CommunityRating"] = it.Rating
+	if cr := s.deps.Library.CommunityRating(it); cr > 0 {
+		dto["CommunityRating"] = cr
 	}
 	if it.LibraryID > 0 {
 		dto["ParentId"] = "lib-" + strconv.FormatInt(it.LibraryID, 10)
@@ -202,8 +202,8 @@ func embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[str
 // embySummaryDTO is embyItemDTO plus the enriched summary fields:
 // real image tags (Primary/Backdrop/Logo/Thumb/Banner), child counts,
 // runtime and series/season names.
-func embySummaryDTO(sum library.ItemSummary) map[string]any {
-	dto := embyItemDTO(sum.Item, false, sum.UserData)
+func (s *server) embySummaryDTO(sum library.ItemSummary) map[string]any {
+	dto := s.embyItemDTO(sum.Item, false, sum.UserData)
 	tags := map[string]string{}
 	for typ, tag := range sum.ImageTags {
 		tags[typ] = tag
@@ -527,7 +527,7 @@ func (s *server) embyLatestItems(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		items = append(items, embySummaryDTO(sum))
+		items = append(items, s.embySummaryDTO(sum))
 		if len(items) >= limit {
 			break
 		}
@@ -559,7 +559,7 @@ func (s *server) embySimilarItems(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []map[string]any{}
 	for _, sum := range summaries {
-		items = append(items, embySummaryDTO(sum))
+		items = append(items, s.embySummaryDTO(sum))
 	}
 	applyDTOOptions(items, r, user)
 	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": len(items)})
@@ -608,7 +608,7 @@ func (s *server) embyShowChildren(w http.ResponseWriter, r *http.Request, wantTy
 	}
 	items := []map[string]any{}
 	for _, sum := range summaries {
-		items = append(items, embySummaryDTO(sum))
+		items = append(items, s.embySummaryDTO(sum))
 	}
 	applyDTOOptions(items, r, currentUser(r))
 	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": total, "StartIndex": 0})
@@ -655,7 +655,7 @@ func (s *server) embyNextUp(w http.ResponseWriter, r *http.Request) {
 		// used to GetItem every season and episode until a hit).
 		if s.canSeeItem(user, seriesID) {
 			if ep, ud, hasPrimary, err := s.deps.Library.FirstUnwatchedEpisode(seriesID, userID); err == nil {
-				items = append(items, embyItemDTO(*ep, hasPrimary, ud))
+				items = append(items, s.embyItemDTO(*ep, hasPrimary, ud))
 			}
 		}
 	}
@@ -792,7 +792,7 @@ func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
 		}
 		items := []map[string]any{}
 		for _, sum := range summaries {
-			items = append(items, embySummaryDTO(sum))
+			items = append(items, s.embySummaryDTO(sum))
 		}
 		applyDTOOptions(items, r, user)
 		items = append(items, personItems...)
@@ -808,7 +808,7 @@ func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []map[string]any{}
 	for _, sum := range summaries {
-		items = append(items, embySummaryDTO(sum))
+		items = append(items, s.embySummaryDTO(sum))
 	}
 	applyDTOOptions(items, r, user)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -869,7 +869,7 @@ func (s *server) embyResumeItems(w http.ResponseWriter, r *http.Request) {
 // embyEpisodeAwareDTO: summary DTOs already carry Series/Season names,
 // runtime and played percentage.
 func (s *server) embyEpisodeAwareDTO(sum library.ItemSummary, userID int64) map[string]any {
-	return embySummaryDTO(sum)
+	return s.embySummaryDTO(sum)
 }
 
 func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
@@ -897,9 +897,9 @@ func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	var dto map[string]any
 	if sum, err := s.deps.Library.GetSummary(id, userID); err == nil {
-		dto = embySummaryDTO(*sum)
+		dto = s.embySummaryDTO(*sum)
 	} else {
-		dto = embyItemDTO(detail.Item, false, detail.UserData)
+		dto = s.embyItemDTO(detail.Item, false, detail.UserData)
 	}
 	dto["ChildCount"] = len(detail.Children)
 	genres := []string{}
@@ -928,8 +928,8 @@ func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
 		dto["Container"] = library.ContainerOf(detail.Files[0].Path)
 		dto["MediaSourceCount"] = len(detail.Files)
 	}
-	if detail.Rating > 0 {
-		dto["CommunityRating"] = detail.Rating
+	if cr := s.deps.Library.CommunityRating(detail.Item); cr > 0 {
+		dto["CommunityRating"] = cr
 	}
 	if detail.DoubanRating > 0 {
 		dto["CriticRating"] = detail.DoubanRating

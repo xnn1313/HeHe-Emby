@@ -78,7 +78,7 @@ func TestDetectSeason(t *testing.T) {
 		t.Fatalf("series children = %v, %v", series, err)
 	}
 	seasonID := series.Children[0].ID
-	svc := NewService(lib, nil)
+	svc := NewService(store.NewHolder(st), lib, nil)
 	marked, err := svc.DetectSeason(seasonID)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestDetectSeasonGate(t *testing.T) {
 		t.Fatalf("series = %+v %v", series, err)
 	}
 	seasonID := series.Children[0].ID
-	svc := NewService(lib, nil)
+	svc := NewService(store.NewHolder(st), lib, nil)
 	if _, err := svc.DetectSeason(seasonID); err == nil ||
 		!strings.Contains(err.Error(), "marker detection disabled") {
 		t.Fatalf("default gate = %v", err)
