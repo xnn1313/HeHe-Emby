@@ -1,151 +1,204 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>HeHe-Emby</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2064%2064%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27g%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%27%20stop-color%3D%27%232f6fed%27%2F%3E%3Cstop%20offset%3D%27.55%27%20stop-color%3D%27%231b8fd6%27%2F%3E%3Cstop%20offset%3D%271%27%20stop-color%3D%27%2312b5a5%27%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2764%27%20height%3D%2764%27%20rx%3D%2715%27%20fill%3D%27url%28%23g%29%27%2F%3E%3Cpath%20d%3D%27M32%2010v44M32%2021%2015%2012M32%2021l17-9M32%2035%2016.5%2027M32%2035l15.5-8%27%20fill%3D%27none%27%20stroke%3D%27%23fff%27%20stroke-width%3D%275.2%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%2F%3E%3C%2Fsvg%3E">
 <style>
 :root{
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,"Noto Sans SC","Helvetica Neue",Arial,sans-serif;
   --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
-  --fs-xs:12px;--fs-sm:13px;--fs-md:15px;--fs-lg:17px;--fs-xl:22px;--fs-2xl:28px;--lh:1.55;
-  --space:4px;--sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;--sp-8:32px;--sp-10:40px;
-  --control-h:40px;--sidebar-w:248px;--topbar-h:56px;--content-max:1080px;--poster-w:144px;--libcover-w:260px;
-  --accent:#111113;--accent-contrast:#ffffff;--accent-soft:rgba(17,17,19,.12);
-  --ease:cubic-bezier(.2,.8,.2,1);--dur:.18s;
-  --radius:12px;--radius-sm:8px;
+  --sidebar-w:240px;--topbar-h:58px;--r:14px;--r-sm:9px;--poster-w:168px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --blue:#2f6fed;--blue-soft:#e8f0fe;--blue-ink:#ffffff;
+  --grad:linear-gradient(135deg,#2f6fed 0%,#1b8fd6 55%,#12b5a5 100%);
 }
-[data-theme=dark]{color-scheme:dark;--bg:#000000;--bg-elev:#0d0d0f;--surface:#131315;--surface-2:#1c1c1f;--surface-3:#2a2a2e;--text:#f4f4f5;--text-2:#a8a8b3;--text-3:#74747e;--border:rgba(255,255,255,.09);--border-strong:rgba(255,255,255,.2);--overlay:rgba(0,0,0,.6);--shadow:0 1px 2px rgba(0,0,0,.5),0 8px 24px rgba(0,0,0,.4);--danger:#ff5a4e;--danger-soft:rgba(255,90,78,.16);--success:#3fd18a;--success-soft:rgba(63,209,138,.14);--warning:#ffb44d;--warning-soft:rgba(255,180,77,.15);--skeleton:#1c1c1f;--accent:#f4f4f5;--accent-contrast:#111113;--accent-soft:rgba(255,255,255,.14)}
-[data-theme=light]{color-scheme:light;--bg:#f4f4f5;--bg-elev:#ffffff;--surface:#ffffff;--surface-2:#f4f4f5;--surface-3:#e8e8eb;--text:#111113;--text-2:#55555f;--text-3:#8b8b95;--border:rgba(17,17,19,.09);--border-strong:rgba(17,17,19,.18);--overlay:rgba(10,10,12,.36);--shadow:0 1px 2px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.06);--danger:#d92d20;--danger-soft:rgba(217,45,32,.1);--success:#12924a;--success-soft:rgba(18,146,74,.1);--warning:#c26a00;--warning-soft:rgba(194,106,0,.12);--skeleton:#ececef;--accent:#111113;--accent-contrast:#ffffff;--accent-soft:rgba(17,17,19,.12)}
+[data-theme=light]{color-scheme:light;--bg:#f5f7fa;--card:#ffffff;--sidebar-bg:#ffffff;--topbar-bg:rgba(255,255,255,.92);
+  --ink:#17233b;--ink2:#5b6b84;--ink3:#8a97ab;--line:#e3e9f2;--line2:#cdd8e8;--input-bg:#ffffff;--input-soft:#f5f7fa;
+  --ok:#128a52;--ok-soft:#e5f4ec;--warn:#b06a00;--warn-soft:#fdf0dc;--danger:#d92d20;--danger-soft:#fdecea;
+  --shadow:0 1px 2px rgba(23,35,59,.05),0 6px 18px rgba(23,35,59,.05);--overlay:rgba(23,35,59,.45);--skeleton:#e8edf4}
+[data-theme=dark]{color-scheme:dark;--bg:#0e1420;--card:#16202f;--sidebar-bg:#111a29;--topbar-bg:rgba(17,26,41,.92);
+  --ink:#e8eef7;--ink2:#a3b2c8;--ink3:#71829c;--line:#243349;--line2:#33465f;--input-bg:#16202f;--input-soft:#0e1420;
+  --blue:#5b93ff;--blue-soft:rgba(91,147,255,.16);
+  --ok:#3fd18a;--ok-soft:rgba(63,209,138,.14);--warn:#ffb44d;--warn-soft:rgba(255,180,77,.15);--danger:#ff6b5e;--danger-soft:rgba(255,107,94,.15);
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 6px 18px rgba(0,0,0,.3);--overlay:rgba(0,0,0,.6);--skeleton:#1d2a3d}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{font-family:var(--font);font-size:var(--fs-md);line-height:var(--lh);background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
-a{color:inherit;text-decoration:none}
-button{font-family:inherit;cursor:pointer}
-input,select,textarea{font-family:inherit;font-size:var(--fs-md);color:var(--text);background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);height:var(--control-h);padding:0 var(--sp-3);outline:none;width:100%}
-input:focus,select:focus,textarea:focus{border-color:var(--border-strong)}
-input[type=checkbox]{width:auto;height:auto;accent-color:var(--text)}
-input[type=file]{height:auto;padding:var(--sp-2)}
-textarea{height:auto;min-height:80px;padding:var(--sp-2) var(--sp-3)}
-label{font-size:var(--fs-sm);color:var(--text-2);display:block;margin:var(--sp-3) 0 var(--sp-1)}
-pre{font-family:var(--font-mono);font-size:var(--fs-xs);background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:var(--sp-3);overflow:auto;white-space:pre-wrap;word-break:break-all}
-h1{font-size:var(--fs-2xl);font-weight:700}
-h2{font-size:var(--fs-xl);font-weight:700;margin-bottom:var(--sp-4)}
-h3{font-size:var(--fs-lg);font-weight:600;margin:var(--sp-6) 0 var(--sp-3)}
-.muted{color:var(--text-2)} .small{font-size:var(--fs-sm)} .tiny{font-size:var(--fs-xs)}
-.err{color:var(--danger)} .ok{color:var(--success)}
-/* layout */
+body{font-family:var(--font);font-size:15px;line-height:1.55;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-decoration:none}
+button{font-family:inherit;cursor:pointer;color:inherit}
+input,select,textarea{font-family:inherit;font-size:15px;color:var(--ink);background:var(--input-bg);border:1px solid var(--line2);border-radius:var(--r-sm);height:42px;padding:0 13px;outline:none;width:100%}
+input:focus,select:focus,textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
+input[type=checkbox]{width:auto;height:auto;accent-color:var(--blue)}
+input[type=file]{height:auto;padding:8px}
+input[type=range]{accent-color:var(--blue)}
+textarea{height:auto;min-height:80px;padding:8px 13px}
+label{font-size:13px;color:var(--ink2);display:block;margin:14px 0 5px}
+pre{font-family:var(--font-mono);font-size:12px;background:var(--input-soft);border:1px solid var(--line);border-radius:var(--r-sm);padding:12px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+h1{font-size:28px;font-weight:750}h2{font-size:22px;font-weight:750}h3{font-size:16.5px;font-weight:650;margin:28px 0 13px}
+.muted{color:var(--ink2)}.small{font-size:13px}.tiny{font-size:12px}.num{font-variant-numeric:tabular-nums}
+.err{color:var(--danger)}.ok{color:var(--ok)}.mono{font-family:var(--font-mono)}
+/* layout: B 浅色工具 */
 #shell{display:flex;min-height:100vh}
-#sidebar{width:var(--sidebar-w);flex:none;background:var(--bg-elev);border-right:1px solid var(--border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto;padding:var(--sp-4) var(--sp-3)}
-#sidebar .logo{font-size:var(--fs-lg);font-weight:700;padding:var(--sp-2) var(--sp-3);display:flex;align-items:center;gap:var(--sp-2)}
-#sidebar .logo .mark{width:26px;height:26px;border-radius:7px;background:var(--accent);color:var(--accent-contrast);display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:800}
-.nav-group{margin-top:var(--sp-5)}
-.nav-group .nav-title{font-size:var(--fs-xs);color:var(--text-3);padding:0 var(--sp-3);margin-bottom:var(--sp-1);letter-spacing:.04em}
-.nav-item{display:flex;align-items:center;gap:var(--sp-2);padding:8px var(--sp-3);border-radius:var(--radius-sm);color:var(--text-2);font-size:var(--fs-sm);cursor:pointer;transition:background var(--dur) var(--ease),color var(--dur)}
-.nav-item:hover{background:var(--surface-2);color:var(--text)}
-.nav-item.active{background:var(--accent-soft);color:var(--text);font-weight:600}
-.nav-item .ico{width:18px;text-align:center;flex:none;font-size:14px}
+#sidebar{width:var(--sidebar-w);flex:none;background:var(--sidebar-bg);border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto;padding:18px 14px}
+.logo{display:flex;align-items:center;gap:11px;padding:2px 10px 8px;font-size:17.5px;font-weight:750;color:var(--ink)}
+.logo .mark{width:32px;height:32px;border-radius:9px;background:var(--grad);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 2px 6px rgba(27,120,200,.35);color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
+.logo .mark svg{width:20px;height:20px}
+.logo small{display:block;font-size:11.5px;font-weight:500;color:var(--ink3)}
+.nav-group{margin-top:20px}
+.nav-title{font-size:12px;font-weight:700;color:var(--ink3);padding:0 12px;margin-bottom:6px;text-align:left}
+.nav-item{display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:var(--r-sm);color:var(--ink2);font-size:15px;border:0;background:none;width:100%;text-align:left;transition:background .15s var(--ease),color .15s}
+.nav-item:hover{background:var(--bg);color:var(--ink)}
+.nav-item.active{background:var(--blue-soft);color:var(--blue);font-weight:650}
+.nav-item svg{width:19px;height:19px;flex:none}
+.nav-item .cnt{margin-left:auto;font-size:12px;background:var(--bg);color:var(--ink2);border:1px solid var(--line);border-radius:99px;padding:0 8px}
+.nav-item .cnt.hot{background:var(--warn-soft);color:var(--warn);border-color:transparent;font-weight:700}
 #sidebar .spacer{flex:1}
+.side-foot{border-top:1px solid var(--line);padding-top:12px;margin-top:16px}
 #main{flex:1;min-width:0;display:flex;flex-direction:column}
-#topbar{height:var(--topbar-h);flex:none;display:flex;align-items:center;gap:var(--sp-3);padding:0 var(--sp-5);border-bottom:1px solid var(--border);background:var(--bg-elev);position:sticky;top:0;z-index:20}
-#topbar .search{flex:1;max-width:480px}
-#topbar .search input{background:var(--surface-2)}
-#content{flex:1;padding:var(--sp-6) var(--sp-5);max-width:calc(var(--content-max) + 40px);width:100%;margin:0 auto}
-#content.wide{max-width:none}
+#topbar{height:var(--topbar-h);flex:none;display:flex;align-items:center;gap:14px;padding:0 24px;border-bottom:1px solid var(--line);background:var(--topbar-bg);backdrop-filter:blur(10px);position:sticky;top:0;z-index:20}
+#topbar .search{flex:1;max-width:520px;position:relative}
+#topbar .search svg{position:absolute;left:12px;top:12px;width:18px;height:18px;color:var(--ink3);pointer-events:none}
+#topbar .search input{padding-left:38px;background:var(--input-soft)}
+#topbar .search input:focus{background:var(--input-bg)}
+.avatar{width:34px;height:34px;border-radius:50%;background:var(--blue);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+#content{flex:1;padding:24px;width:100%;max-width:1400px;margin:0 auto}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+.page-head p{color:var(--ink2);margin-top:4px}
+.sec-head{display:flex;align-items:baseline;justify-content:space-between;margin:30px 0 14px}
+.sec-head h3{margin:0}.sec-head a{font-size:13.5px;cursor:pointer}
 /* buttons */
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-2);height:var(--control-h);padding:0 var(--sp-4);border-radius:var(--radius-sm);border:1px solid transparent;font-size:var(--fs-sm);font-weight:600;background:var(--accent);color:var(--accent-contrast);transition:opacity var(--dur)}
-.btn:hover:not(:disabled){opacity:.88}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:42px;padding:0 18px;border-radius:var(--r-sm);border:1px solid transparent;font-size:14px;font-weight:650;background:var(--blue);color:var(--blue-ink);transition:filter .15s,background .15s}
+.btn:hover:not(:disabled){filter:brightness(1.06)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
-.btn.secondary{background:var(--surface-2);color:var(--text);border-color:var(--border)}
-.btn.secondary:hover{background:var(--surface-3)}
-.btn.ghost{background:transparent;color:var(--text-2);border-color:transparent}
-.btn.ghost:hover{background:var(--surface-2);color:var(--text)}
+.btn svg{width:16px;height:16px;flex:none}
+.btn.secondary{background:var(--card);color:var(--ink);border-color:var(--line2)}
+.btn.secondary:hover{background:var(--bg);filter:none}
+.btn.ghost{background:transparent;color:var(--ink2)}
+.btn.ghost:hover{background:var(--bg);color:var(--ink);filter:none}
 .btn.danger{background:var(--danger);color:#fff}
 .btn.danger-soft{background:var(--danger-soft);color:var(--danger)}
-.btn.sm{height:32px;padding:0 var(--sp-3);font-size:var(--fs-xs)}
-.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.row{display:flex;gap:var(--sp-2);flex-wrap:wrap;align-items:center}
+.btn.sm{height:34px;padding:0 13px;font-size:13px}
+.btn:focus-visible,.nav-item:focus-visible,.poster-card:focus-visible,.lib-card:focus-visible,.chip:focus-visible,.person-card:focus-visible,.ep-row:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .row>*{flex:none}
-/* cards & grids */
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:var(--sp-4)}
-.grid-posters{display:grid;grid-template-columns:repeat(auto-fill,var(--poster-w));gap:var(--sp-4);justify-content:start}
-.grid-libs{display:grid;grid-template-columns:repeat(auto-fill,var(--libcover-w));gap:var(--sp-4);justify-content:start}
-.poster-card{cursor:pointer}
-.poster-card .img{width:var(--poster-w);height:216px;border-radius:var(--radius-sm);background:var(--skeleton);object-fit:cover;display:block;border:1px solid var(--border)}
-.poster-card .name{font-size:var(--fs-sm);font-weight:600;margin-top:var(--sp-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.poster-card .sub{font-size:var(--fs-xs);color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lib-card{cursor:pointer}
-.lib-card .img{width:var(--libcover-w);height:146px;border-radius:var(--radius-sm);background:linear-gradient(135deg,var(--surface-3),var(--surface-2));object-fit:cover;display:block;border:1px solid var(--border)}
-.lib-card .name{font-size:var(--fs-md);font-weight:600;margin-top:var(--sp-2)}
-.lib-card .sub{font-size:var(--fs-xs);color:var(--text-3)}
-.badge{display:inline-block;padding:1px 8px;border-radius:99px;font-size:var(--fs-xs);background:var(--surface-3);color:var(--text-2)}
-.badge.ok{background:var(--success-soft);color:var(--success)}
-.badge.warn{background:var(--warning-soft);color:var(--warning)}
-.badge.danger{background:var(--danger-soft);color:var(--danger)}
+/* cards / stats */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:var(--shadow)}
+.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.stat-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:var(--shadow)}
+.stat-card .top{display:flex;align-items:center;justify-content:space-between}
+.stat-card .k{font-size:13px;color:var(--ink2)}
+.stat-card .ic{width:34px;height:34px;border-radius:9px;background:var(--blue-soft);color:var(--blue);display:flex;align-items:center;justify-content:center}
+.stat-card .ic svg{width:18px;height:18px}
+.stat-card .v{font-size:28px;font-weight:750;margin-top:8px;line-height:1.15}
+.stat-card .d{font-size:12.5px;color:var(--ink3);margin-top:5px}
+.stat-card .d b{color:var(--ok);font-weight:650}.stat-card .d b.warn{color:var(--warn)}
+.badge{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;background:var(--bg);color:var(--ink2);border:1px solid var(--line)}
+.badge.ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.badge.warn{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+.badge.danger{background:var(--danger-soft);color:var(--danger);border-color:transparent}
+.badge.blue{background:var(--blue-soft);color:var(--blue);border-color:transparent}
+.progress{height:6px;background:var(--line);border-radius:99px;overflow:hidden}
+.progress>div{height:100%;background:var(--blue);border-radius:99px;transition:width .3s}
+/* posters */
+.rail{display:grid;grid-auto-flow:column;grid-auto-columns:var(--poster-w);gap:16px;overflow-x:auto;padding-bottom:8px;scrollbar-width:thin}
+.grid-posters{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster-w) - 14px),1fr));gap:20px 16px}
+.poster-card{cursor:pointer;background:none;border:0;text-align:left;padding:0;min-width:0}
+.poster-card .art{aspect-ratio:2/3;border-radius:11px;position:relative;overflow:hidden;box-shadow:var(--shadow);background:var(--skeleton);transition:transform .18s var(--ease)}
+.poster-card:hover .art{transform:translateY(-3px)}
+.poster-card .art img{width:100%;height:100%;object-fit:cover;display:block}
+.poster-card .art .fallback{position:absolute;inset:0;display:flex;align-items:flex-end;padding:12px;background:linear-gradient(160deg,#3d5a80,#16233a 65%);color:rgba(255,255,255,.95);font-weight:700;font-size:16px;line-height:1.3}
+.poster-card .rate{position:absolute;top:10px;right:10px;font-size:12px;font-weight:700;background:rgba(0,0,0,.5);color:#ffd98a;border-radius:6px;padding:1px 7px}
+.poster-card .bar{position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(255,255,255,.3)}
+.poster-card .bar i{display:block;height:100%;background:var(--blue)}
+.poster-card .name{font-size:14px;font-weight:600;margin-top:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.poster-card .sub{font-size:12.5px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* library cards */
+.lib-grid,.grid-libs{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+.lib-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:var(--shadow);text-align:left;width:100%}
+button.lib-card{cursor:pointer}
+button.lib-card:hover{border-color:var(--line2)}
+.lib-card .head{display:flex;align-items:center;gap:12px}
+.lib-card .thumb{width:52px;height:52px;border-radius:11px;flex:none;object-fit:cover;background:linear-gradient(135deg,#3d5a80,#24344d);display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.95);font-weight:750;font-size:17px;overflow:hidden}
+.lib-card .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.lib-card .name{font-size:16.5px;font-weight:700}
+.lib-card .meta{font-size:13px;color:var(--ink2);margin-top:10px;display:flex;justify-content:space-between;gap:10px}
+.lib-card .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+/* toolbar / chips */
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:16px 0 20px}
+.toolbar select{width:auto}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{border:1px solid var(--line2);background:var(--card);color:var(--ink2);border-radius:99px;padding:7px 15px;font-size:13.5px}
+.chip:hover{border-color:var(--blue);color:var(--blue)}
+.chip.on{background:var(--blue);color:#fff;border-color:var(--blue);font-weight:650}
 /* tables */
-table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
-th{ text-align:left;color:var(--text-3);font-weight:600;padding:var(--sp-2) var(--sp-3);border-bottom:1px solid var(--border)}
-td{padding:var(--sp-2) var(--sp-3);border-bottom:1px solid var(--border);vertical-align:middle}
-tr:last-child td{border-bottom:none}
-/* item detail */
-.hero{position:relative;border-radius:var(--radius);overflow:hidden;margin-bottom:var(--sp-5);background:var(--surface-2);min-height:280px}
-.hero img.bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.45}
-.hero .fg{position:relative;display:flex;gap:var(--sp-5);padding:var(--sp-6);align-items:flex-end}
-.hero .poster{width:160px;height:240px;border-radius:var(--radius-sm);object-fit:cover;border:1px solid var(--border);background:var(--skeleton);flex:none}
-.hero .meta{min-width:0}
-.hero .meta h1{margin-bottom:var(--sp-2)}
-.people-row{display:flex;gap:var(--sp-4);overflow-x:auto;padding-bottom:var(--sp-2)}
-.person-card{flex:none;width:96px;text-align:center;cursor:pointer}
-.person-card img{width:96px;height:144px;border-radius:var(--radius-sm);object-fit:cover;background:var(--skeleton);border:1px solid var(--border)}
-.person-card .n{font-size:var(--fs-xs);font-weight:600;margin-top:var(--sp-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.person-card .c{font-size:var(--fs-xs);color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ep-row{display:flex;gap:var(--sp-3);padding:var(--sp-3);border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:var(--sp-2);background:var(--surface);align-items:center;cursor:pointer}
-.ep-row img{width:120px;height:68px;border-radius:6px;object-fit:cover;background:var(--skeleton);flex:none}
-video{width:100%;background:#000;border-radius:var(--radius-sm)}
-/* forms & dialogs */
-.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-3) var(--sp-4)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;color:var(--ink3);font-weight:600;padding:9px 12px;border-bottom:1px solid var(--line)}
+td{padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+/* detail */
+.detail-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:28px;box-shadow:var(--shadow)}
+.detail-top{display:flex;gap:28px;align-items:flex-start}
+.detail-poster{width:190px;aspect-ratio:2/3;border-radius:13px;flex:none;object-fit:cover;box-shadow:var(--shadow);background:var(--skeleton)}
+.detail-poster-fallback{width:190px;aspect-ratio:2/3;border-radius:13px;flex:none;display:flex;align-items:flex-end;padding:15px;box-shadow:var(--shadow);background:linear-gradient(160deg,#3d5a80,#16233a 65%);color:rgba(255,255,255,.95);font-weight:700;font-size:21px;line-height:1.3}
+.detail-meta{min-width:0;flex:1}
+.facts{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+.facts span{font-size:13px;background:var(--bg);border:1px solid var(--line);border-radius:99px;padding:3px 12px;color:var(--ink2)}
+.admin-ops{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.admin-ops .danger-zone{margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)}
+.people-row,.people{display:grid;grid-auto-flow:column;grid-auto-columns:102px;gap:16px;overflow-x:auto;padding-bottom:8px}
+.person-card{text-align:center;cursor:pointer;background:none;border:0;padding:0}
+.person-card img,.person-card .face{width:102px;aspect-ratio:2/3;border-radius:11px;object-fit:cover;background:var(--skeleton);display:flex;align-items:center;justify-content:center;font-size:29px;font-weight:700;color:var(--ink2)}
+.person-card .n{font-size:13px;font-weight:600;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.person-card .c{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-row{display:flex;gap:16px;padding:13px 15px;border:1px solid var(--line);border-radius:var(--r);background:var(--card);margin-bottom:10px;align-items:center;cursor:pointer;width:100%;text-align:left;box-shadow:var(--shadow)}
+.ep-row:hover{border-color:var(--line2)}
+.ep-row img{width:124px;aspect-ratio:16/9;border-radius:8px;object-fit:cover;background:var(--skeleton);flex:none}
+video{width:100%;background:#000;border-radius:var(--r-sm)}
+/* forms / modal / toast */
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px}
 .form-grid .full{grid-column:1/-1}
-.switch{position:relative;width:44px;height:26px;flex:none;cursor:pointer}
+.switch{position:relative;width:46px;height:27px;flex:none;cursor:pointer;display:inline-block}
 .switch input{display:none}
-.switch .track{position:absolute;inset:0;background:var(--surface-3);border-radius:99px;transition:background var(--dur)}
-.switch .thumb{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left var(--dur) var(--ease);box-shadow:0 1px 3px rgba(0,0,0,.3)}
-.switch input:checked~.track{background:var(--success)}
-.switch input:checked~.thumb{left:21px}
-.switch-row{display:flex;align-items:center;justify-content:space-between;padding:var(--sp-3) 0;border-bottom:1px solid var(--border)}
-.switch-row:last-child{border-bottom:none}
-#modal-wrap{position:fixed;inset:0;background:var(--overlay);display:none;align-items:center;justify-content:center;z-index:100;padding:var(--sp-4)}
+.switch .track{position:absolute;inset:0;background:var(--line2);border-radius:99px;transition:background .15s}
+.switch .thumb{position:absolute;top:3px;left:3px;width:21px;height:21px;border-radius:50%;background:#fff;transition:left .16s var(--ease);box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.switch input:checked~.track{background:var(--blue)}
+.switch input:checked~.thumb{left:22px}
+.switch-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
+.switch-row:last-child{border-bottom:0}
+#modal-wrap{position:fixed;inset:0;background:var(--overlay);display:none;align-items:center;justify-content:center;z-index:100;padding:16px}
 #modal-wrap.open{display:flex}
-#modal{background:var(--bg-elev);border:1px solid var(--border);border-radius:var(--radius);max-width:640px;width:100%;max-height:86vh;overflow-y:auto;padding:var(--sp-5);box-shadow:var(--shadow)}
-#toast{position:fixed;bottom:var(--sp-6);left:50%;transform:translateX(-50%);background:var(--surface-3);color:var(--text);padding:var(--sp-3) var(--sp-5);border-radius:99px;font-size:var(--fs-sm);box-shadow:var(--shadow);display:none;z-index:200;max-width:90vw}
-.stat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:var(--sp-4)}
-.stat-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:var(--sp-4)}
-.stat-card .v{font-size:var(--fs-xl);font-weight:700}
-.stat-card .k{font-size:var(--fs-xs);color:var(--text-3)}
-.progress{height:6px;background:var(--surface-3);border-radius:99px;overflow:hidden}
-.progress>div{height:100%;background:var(--success);transition:width .3s}
-.empty{text-align:center;color:var(--text-3);padding:var(--sp-10) var(--sp-4);font-size:var(--fs-sm)}
-.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:var(--sp-4)}
-.auth-card{width:100%;max-width:400px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:var(--sp-8) var(--sp-6)}
-.auth-card .logo{font-size:var(--fs-xl);font-weight:700;display:flex;align-items:center;gap:var(--sp-2);margin-bottom:var(--sp-2)}
-.auth-card .logo .mark{width:30px;height:30px;border-radius:8px;background:var(--accent);color:var(--accent-contrast);display:flex;align-items:center;justify-content:center;font-weight:800}
+#modal{background:var(--card);border:1px solid var(--line);border-radius:16px;max-width:640px;width:100%;max-height:86vh;overflow-y:auto;padding:24px;box-shadow:var(--shadow)}
+#toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:11px 20px;border-radius:99px;font-size:14px;box-shadow:var(--shadow);display:none;z-index:200;max-width:90vw}
+.empty{text-align:center;color:var(--ink3);padding:52px 20px;font-size:14px;background:var(--card);border:1px dashed var(--line2);border-radius:var(--r)}
+.empty b{display:block;color:var(--ink2);font-size:16px;margin-bottom:6px}
+.auth-wrap,.auth{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(820px 460px at 18% 0%,rgba(47,111,237,.13),transparent 60%),var(--bg)}
+.auth-card{width:100%;max-width:408px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:36px 32px;box-shadow:0 18px 44px rgba(23,35,59,.1)}
+.auth-card .logo{padding:0}
 #tabbar{display:none}
-@media (max-width:820px){
+@media (max-width:1080px){.stat-grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:900px){
   #sidebar{display:none}
-  #tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;height:58px;background:var(--bg-elev);border-top:1px solid var(--border);z-index:50}
-  #tabbar .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--text-2);cursor:pointer}
-  #tabbar .tab .ico{font-size:19px;line-height:1}
-  #tabbar .tab.active{color:var(--text)}
-  #content{padding-bottom:74px}
-  #content{padding:var(--sp-4)}
+  #content{padding:18px 16px 94px}
+  #topbar{padding:0 16px}#topbar .who{display:none}
+  .detail-card{padding:20px}.detail-top{flex-direction:column}
   .form-grid{grid-template-columns:1fr}
-  .hero .fg{flex-direction:column;align-items:flex-start}
+  .rail{grid-auto-columns:134px}
+  .grid-posters{grid-template-columns:repeat(auto-fill,minmax(114px,1fr))}
+  .lib-grid,.grid-libs{grid-template-columns:1fr}
+  #tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;background:var(--topbar-bg);backdrop-filter:blur(12px);border-top:1px solid var(--line);z-index:50;padding-bottom:env(safe-area-inset-bottom)}
+  #tabbar button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:9px 0 7px;font-size:11.5px;color:var(--ink2);background:none;border:0}
+  #tabbar button svg{width:22px;height:22px}
+  #tabbar button.active{color:var(--blue);font-weight:650}
 }
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <div id="modal-wrap"><div id="modal"></div></div>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 <script>
 "use strict";
 // ---------- state & helpers ----------
@@ -153,6 +206,39 @@ const $=s=>document.querySelector(s);
 const app=$('#app');
 function token(){return localStorage.getItem('hehe_token')||''}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+// ---------- SVG icons (B prototype set) ----------
+const I={
+ home:'<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
+ grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+ search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>',
+ user:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-5.5 8-5.5s6.5 1.5 8 5.5"/>',
+ gauge:'<path d="M4 14a8 8 0 1 1 16 0"/><path d="M12 14l4-4"/><path d="M2 18h20"/>',
+ folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+ spark:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
+ help:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12.5V14"/><circle cx="12" cy="17.5" r=".6" fill="currentColor"/>',
+ check:'<circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>',
+ users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1.2-3.4 4-4.7 6.5-4.7s5.3 1.3 6.5 4.7"/><path d="M16 5a3.5 3.5 0 0 1 0 6.6M18.5 15.6c1.6.7 2.6 2 3 4.4"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+ archive:'<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 13h4"/>',
+ bell:'<path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 3h-15z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
+ list:'<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/>',
+ gear:'<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/>',
+ puzzle:'<path d="M9 4a2 2 0 1 1 4 0v2h7v7h-2a2 2 0 1 0 0 4h2v3H9v-2a2 2 0 1 0-4 0v2H2V9h3a2 2 0 1 0 4 0z" transform="scale(.92) translate(1 1)"/>',
+ play:'<path d="M7 4.5v15l13-7.5z" fill="currentColor" stroke="none"/>',
+ film:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
+ heart:'<path d="M12 20.5S3.5 15.5 3.5 9.6A4.6 4.6 0 0 1 12 6.7a4.6 4.6 0 0 1 8.5 2.9c0 5.9-8.5 10.9-8.5 10.9z"/>',
+ sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/>',
+ moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+ out:'<path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3"/><path d="m16 17 5-5-5-5M21 12H9"/>',
+ up:'<path d="M12 19V5M5 12l7-7 7 7"/>',
+ down:'<path d="M12 5v14M19 12l-7 7-7-7"/>',
+ plus:'<path d="M12 5v14M5 12h14"/>',
+ chev:'<path d="m9 6 6 6-6 6"/>',
+ logo:'<path d="M12 3v18M12 8 5.5 4.5M12 8l6.5-3.5M12 13.5 6 10.5M12 13.5l6-3" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>'};
+const ico=n=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n]||''}</svg>`;
+function logoHTML(sub){return `<div class="logo"><span class="mark">${ico('logo')}</span><span>HeHe-Emby<small>${esc(sub||'媒体服务器')}</small></span></div>`}
+function pageHead(title,sub,act){return `<div class="page-head"><div><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>${act||''}</div>`}
 async function api(path,opts={}){
   opts.headers=Object.assign({'Content-Type':'application/json'},opts.headers||{});
   if(token())opts.headers['Authorization']='Bearer '+token();
@@ -175,7 +261,7 @@ function confirmDlg(title,body,onOk){
   $('#cf-ok').onclick=()=>{closeModal();onOk()};
 }
 // theme
-function applyTheme(){document.documentElement.dataset.theme=localStorage.getItem('hehe_theme')||'dark'}
+function applyTheme(){document.documentElement.dataset.theme=localStorage.getItem('hehe_theme')||'light'}
 function toggleTheme(){localStorage.setItem('hehe_theme',document.documentElement.dataset.theme==='dark'?'light':'dark');applyTheme()}
 applyTheme();
 // ---------- router ----------
@@ -203,20 +289,20 @@ async function render(){
 // ---------- setup / login ----------
 function renderSetup(msg){
   app.innerHTML=`<div class="auth-wrap"><div class="auth-card">
-    <div class="logo"><span class="mark">N</span>HeHe-Emby</div>
-    <p class="muted small">首次初始化：输入 config/setup_code.txt 里的 6 位初始化码，选数据库，创建管理员。</p>
+    ${logoHTML('首次初始化')}
+    <p class="muted small" style="margin:14px 0 6px">输入 config/setup_code.txt 里的 6 位初始化码，选数据库，创建管理员。</p>
     ${msg?`<p class="err small">${esc(msg)}</p>`:''}
-    <label>初始化码</label><input id="code" placeholder="6 位数字" autocomplete="off">
-    <label>管理员用户名</label><input id="u" placeholder="用户名">
-    <label>密码（至少 6 位）</label><input id="p" type="password" placeholder="密码">
-    <label>数据库</label>
+    <label for="code">初始化码</label><input id="code" placeholder="6 位数字" autocomplete="off">
+    <label for="u">管理员用户名</label><input id="u" placeholder="用户名" autocomplete="username">
+    <label for="p">密码（至少 6 位）</label><input id="p" type="password" placeholder="密码" autocomplete="new-password">
+    <label for="db">数据库</label>
     <select id="db" onchange="document.getElementById('dsn-row').style.display=this.value==='external'?'block':'none'">
       <option value="builtin">内置 PostgreSQL（推荐）</option>
       <option value="sqlite">SQLite（简单）</option>
       <option value="external">外部 PostgreSQL</option>
     </select>
-    <div id="dsn-row" style="display:none"><label>PostgreSQL DSN</label><input id="dsn" placeholder="postgres://user:pass@host:5432/db?sslmode=disable"></div>
-    <button class="btn" style="width:100%;margin-top:20px" onclick="doSetup()">完成初始化</button>
+    <div id="dsn-row" style="display:none"><label for="dsn">PostgreSQL DSN</label><input id="dsn" placeholder="postgres://user:pass@host:5432/db?sslmode=disable"></div>
+    <button class="btn" style="width:100%;margin-top:22px" onclick="doSetup()">完成初始化</button>
   </div></div>`;
 }
 async function doSetup(){
@@ -227,12 +313,13 @@ async function doSetup(){
 }
 function renderLogin(msg){
   app.innerHTML=`<div class="auth-wrap"><div class="auth-card">
-    <div class="logo"><span class="mark">N</span>HeHe-Emby</div>
-    <p class="muted small">登录你的媒体服务器</p>
+    ${logoHTML('你的媒体服务器')}
+    <p class="muted small" style="margin:14px 0 6px">登录后继续观看，进度会在所有设备同步。</p>
     ${msg?`<p class="err small">${esc(msg)}</p>`:''}
-    <label>用户名</label><input id="u" placeholder="用户名" autocomplete="username">
-    <label>密码</label><input id="p" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
-    <button class="btn" style="width:100%;margin-top:20px" onclick="doLogin()">登录</button>
+    <label for="u">用户名</label><input id="u" placeholder="用户名" autocomplete="username">
+    <label for="p">密码</label><input id="p" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+    <button class="btn" style="width:100%;margin-top:22px" onclick="doLogin()">登录</button>
+    <div class="row" style="justify-content:center;margin-top:14px"><button class="btn ghost sm" onclick="toggleTheme()">${ico(document.documentElement.dataset.theme==='dark'?'sun':'moon')}切换主题</button></div>
   </div></div>`;
 }
 async function doLogin(){
@@ -243,56 +330,64 @@ async function doLogin(){
 }
 function logout(){localStorage.removeItem('hehe_token');me=null;nav('/login');render()}
 // ---------- shell ----------
-function navItem(path,ico,label,active){return `<div class="nav-item ${active?'active':''}" onclick="nav('${path}')"><span class="ico">${ico}</span>${label}</div>`}
+function navItem(path,icon,label,active,cntId){
+  return `<button class="nav-item ${active?'active':''}" onclick="nav('${path}')">${ico(icon)}${label}${cntId?`<span class="cnt hot num" id="${cntId}" style="display:none"></span>`:''}</button>`;
+}
 function renderShell(parts,query){
   const page=parts[0]||'home';
   const isAdmin=me&&me.is_admin;
   const active=p=>page===p||(p==='libraries'&&(page==='library'||page==='item'||page==='person'));
+  const dark=document.documentElement.dataset.theme==='dark';
   app.innerHTML=`<div id="shell">
     <aside id="sidebar">
-      <div class="logo"><span class="mark">N</span>HeHe-Emby</div>
+      ${logoHTML('媒体服务器')}
       <div class="nav-group"><div class="nav-title">浏览</div>
-        ${navItem('/','⌂','首页',page==='home')}
-        ${navItem('/libraries','▦','媒体库',active('libraries'))}
-        ${navItem('/search','⌕','搜索',page==='search')}
-        ${navItem('/profile','⚇','我的',page==='profile')}
+        ${navItem('/','home','首页',page==='home')}
+        ${navItem('/libraries','grid','媒体库',active('libraries'))}
+        ${navItem('/search','search','搜索',page==='search')}
+        ${navItem('/profile','user','我的',page==='profile')}
       </div>
       ${isAdmin?`<div class="nav-group"><div class="nav-title">管理</div>
-        ${navItem('/admin/dashboard','◈','仪表盘',parts[1]==='dashboard')}
-        ${navItem('/admin/libraries','▤','媒体库管理',parts[1]==='libraries')}
-        ${navItem('/admin/metadata','✦','元数据',parts[1]==='metadata')}
-        ${navItem('/admin/pending','？','待识别',parts[1]==='pending')}
-        ${navItem('/admin/selfcheck','✓','自检',parts[1]==='selfcheck')}
-        ${navItem('/admin/users','⚇','用户',parts[1]==='users')}
-        ${navItem('/admin/scheduler','◷','计划任务',parts[1]==='scheduler')}
-        ${navItem('/admin/backup','⛁','备份',parts[1]==='backup')}
-        ${navItem('/admin/notify','♪','通知',parts[1]==='notify')}
-        ${navItem('/admin/logs','☰','日志',parts[1]==='logs')}
-        ${navItem('/admin/system','⚙','系统',parts[1]==='system')}
-        ${navItem('/admin/plugins','✛','插件',parts[1]==='plugins')}
+        ${navItem('/admin/dashboard','gauge','仪表盘',parts[1]==='dashboard')}
+        ${navItem('/admin/libraries','folder','媒体库管理',parts[1]==='libraries')}
+        ${navItem('/admin/metadata','spark','元数据',parts[1]==='metadata')}
+        ${navItem('/admin/pending','help','待识别',parts[1]==='pending','nav-pending-cnt')}
+        ${navItem('/admin/selfcheck','check','自检',parts[1]==='selfcheck')}
+        ${navItem('/admin/users','users','用户',parts[1]==='users')}
+        ${navItem('/admin/scheduler','clock','计划任务',parts[1]==='scheduler')}
+        ${navItem('/admin/backup','archive','备份',parts[1]==='backup')}
+        ${navItem('/admin/notify','bell','通知',parts[1]==='notify')}
+        ${navItem('/admin/logs','list','日志',parts[1]==='logs')}
+        ${navItem('/admin/system','gear','系统',parts[1]==='system')}
+        ${navItem('/admin/plugins','puzzle','插件',parts[1]==='plugins')}
       </div>`:''}
       <div class="spacer"></div>
-      <div class="nav-item" onclick="toggleTheme()"><span class="ico">◐</span>切换主题</div>
-      <div class="nav-item" onclick="logout()"><span class="ico">⏻</span>退出（${esc(me?me.name:'')}）</div>
+      <div class="side-foot">
+        <button class="nav-item" onclick="toggleTheme();render()">${ico(dark?'sun':'moon')}${dark?'浅色主题':'深色主题'}</button>
+        <button class="nav-item" onclick="logout()">${ico('out')}退出（${esc(me?me.name:'')}）</button>
+      </div>
     </aside>
     <div id="main">
-      <div id="topbar">
-        <div class="search"><input id="globalsearch" placeholder="搜索影片、剧集…" onkeydown="if(event.key==='Enter')nav('/search?q='+encodeURIComponent(this.value))"></div>
+      <header id="topbar">
+        <div class="search">${ico('search')}<input id="globalsearch" aria-label="全局搜索" placeholder="搜索影片、剧集、人物…" onkeydown="if(event.key==='Enter')nav('/search?q='+encodeURIComponent(this.value))"></div>
         <div style="flex:1"></div>
-        <span class="small muted">${esc(me?me.name:'')}${isAdmin?' · 管理员':''}</span>
-        <button class="btn ghost sm" onclick="toggleTheme()">◐</button>
-        <button class="btn ghost sm" onclick="logout()">退出</button>
-      </div>
-      <div id="content"></div>
+        <span class="who small muted">${esc(me?me.name:'')}${isAdmin?' · 管理员':''}</span>
+        <span class="avatar" aria-hidden="true">${esc((me&&me.name?me.name:'?').slice(0,1))}</span>
+      </header>
+      <main id="content"></main>
     </div>
   </div>
-  <div id="tabbar">
-    <div class="tab ${page==='home'?'active':''}" onclick="nav('/')"><span class="ico">⌂</span>首页</div>
-    <div class="tab ${active('libraries')?'active':''}" onclick="nav('/libraries')"><span class="ico">▦</span>媒体库</div>
-    <div class="tab ${page==='search'?'active':''}" onclick="nav('/search')"><span class="ico">⌕</span>搜索</div>
-    <div class="tab ${page==='profile'?'active':''}" onclick="nav('/profile')"><span class="ico">⚇</span>我的</div>
-    ${isAdmin?`<div class="tab ${page==='admin'?'active':''}" onclick="nav('/admin/dashboard')"><span class="ico">◈</span>管理</div>`:''}
-  </div>`;
+  <nav id="tabbar" aria-label="底部导航">
+    <button class="${page==='home'?'active':''}" onclick="nav('/')">${ico('home')}首页</button>
+    <button class="${active('libraries')?'active':''}" onclick="nav('/libraries')">${ico('grid')}媒体库</button>
+    <button class="${page==='search'?'active':''}" onclick="nav('/search')">${ico('search')}搜索</button>
+    <button class="${page==='profile'?'active':''}" onclick="nav('/profile')">${ico('user')}我的</button>
+    ${isAdmin?`<button class="${page==='admin'?'active':''}" onclick="nav('/admin/dashboard')">${ico('gauge')}管理</button>`:''}
+  </nav>`;
+  if(isAdmin)api('/api/admin/pending-identification?limit=1').then(j=>{
+    const el=document.getElementById('nav-pending-cnt');
+    if(el&&j.total>0){el.textContent=j.total;el.style.display=''}
+  }).catch(()=>{});
   const c=$('#content');
   if(page==='home')pageHome(c);
   else if(page==='libraries')pageLibraries(c);
@@ -302,7 +397,7 @@ function renderShell(parts,query){
   else if(page==='search')pageSearch(c,query.get('q')||'');
   else if(page==='profile')pageProfile(c);
   else if(page==='admin')pageAdmin(c,parts[1]||'dashboard');
-  else c.innerHTML='<div class="empty">页面不存在</div>';
+  else c.innerHTML='<div class="empty"><b>页面不存在</b>检查一下地址，或从左侧导航进入。</div>';
 }
 // ---------- profile & prefs ----------
 let prefsCache=null;
@@ -316,7 +411,7 @@ async function applyPrefs(){
 async function pageProfile(c){
   if(!prefsCache)await applyPrefs();
   const pr=prefsCache||{};
-  c.innerHTML=`<h2>我的</h2>
+  c.innerHTML=pageHead('我的','个人资料、显示偏好和登录状态。')+`
     <h3>个人资料</h3><div class="card">
       <div class="small muted">用户名：${esc(me?me.name:'')}${me&&me.is_admin?'（管理员）':''}</div>
       <div class="form-grid" style="margin-top:12px">
@@ -351,42 +446,64 @@ async function savePrefs(){
 }
 // ---------- browse pages ----------
 async function pageHome(c){
-  c.innerHTML='<h2>首页</h2><div id="home-body"><div class="empty">加载中…</div></div>';
+  c.innerHTML=pageHead('首页','继续观看、媒体库和最近入库，一眼看清。')+'<div id="home-body"><div class="empty">加载中…</div></div>';
   try{
-    const [libs,resume]=await Promise.all([
+    const isAdmin=me&&me.is_admin;
+    const [libs,resume,latest,info,pending]=await Promise.all([
       api('/api/libraries'),
-      api('/emby/Users/'+me.id+'/Items/Resume?Limit=12').catch(()=>({Items:[]}))
+      api('/emby/Users/'+me.id+'/Items/Resume?Limit=12').catch(()=>({Items:[]})),
+      api('/emby/Users/'+me.id+'/Items/Latest?Limit=12').catch(()=>[]),
+      api('/System/Info/Public').catch(()=>({})),
+      isAdmin?api('/api/admin/pending-identification?limit=1').catch(()=>null):Promise.resolve(null)
     ]);
-    let html='';
-    const res=resume.Items||[];
-    if(res.length){
-      html+='<h3>继续观看</h3><div class="grid-posters">'+res.map(it=>posterCard({id:it.Id,name:it.Name,year:it.ProductionYear,type:it.Type==='Movie'?'movie':'series',user_data:{position_ticks:it.UserData?it.UserData.PlaybackPositionTicks:0}})).join('')+'</div>';
-    }
-    html+='<h3>媒体库</h3>';
     const ls=libs.libraries||[];
-    html+=ls.length?'<div class="grid-libs">'+ls.map(libCard).join('')+'</div>':'<div class="empty">还没有媒体库，去「媒体库管理」新建一个</div>';
+    const totalItems=ls.reduce((a,l)=>a+(l.item_count||0),0);
+    const res=resume.Items||[];
+    const lat=Array.isArray(latest)?latest:(latest.Items||[]);
+    const stat=(icon,k,v,d)=>`<div class="stat-card"><div class="top"><span class="k">${k}</span><span class="ic">${ico(icon)}</span></div><div class="v num">${v}</div><div class="d">${d}</div></div>`;
+    let html='<div class="stat-grid">'
+      +stat('film','媒体条目',totalItems.toLocaleString(),ls.length?esc(ls.map(l=>l.name+' '+(l.item_count||0).toLocaleString()).join(' · ')):'还没有媒体库')
+      +(isAdmin
+        ?stat('help','待识别',pending?pending.total:'-',pending&&pending.total?'<b class="warn">低置信度</b> · 需人工确认':'没有待确认条目')
+        :stat('grid','媒体库',ls.length,ls.length?esc(ls.map(l=>l.name).join(' · ')):'暂无可见媒体库'))
+      +stat('play','继续观看',res.length,res.length?'有未看完的内容':'暂无未看完的内容')
+      +stat('gear','当前版本',esc(info.Version||'-'),esc(info.ServerName||'HeHe-Emby'))
+      +'</div>';
+    if(res.length){
+      html+='<div class="sec-head"><h3>继续观看</h3></div><div class="rail">'+res.map(it=>posterCard({id:it.Id,name:it.Name,year:it.ProductionYear,rating:it.CommunityRating,type:it.Type==='Movie'?'movie':'series',user_data:{position_ticks:it.UserData?it.UserData.PlaybackPositionTicks:0,played:it.UserData?it.UserData.Played:false}})).join('')+'</div>';
+    }
+    html+='<div class="sec-head"><h3>媒体库</h3><a onclick="nav(\'/libraries\')">全部媒体库</a></div>';
+    html+=ls.length?'<div class="lib-grid">'+ls.map(libCard).join('')+'</div>':'<div class="empty"><b>还没有媒体库</b>'+(isAdmin?'去「媒体库管理」新建一个，扫库后这里会出现。':'等管理员建好媒体库后这里会出现。')+'</div>';
+    if(lat.length){
+      html+='<div class="sec-head"><h3>最近入库</h3></div><div class="rail">'+lat.map(it=>posterCard({id:it.Id,name:it.Name,year:it.ProductionYear,rating:it.CommunityRating,type:it.Type==='Movie'?'movie':'series',user_data:{position_ticks:it.UserData?it.UserData.PlaybackPositionTicks:0,played:it.UserData?it.UserData.Played:false}})).join('')+'</div>';
+    }
     $('#home-body').innerHTML=html;
   }catch(e){$('#home-body').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
+function libTypeName(t){return {movie:'电影',series:'剧集',mixed:'混合',dynamic:'动态'}[t]||t}
 function libCard(l){
-  const cover=l.cover_item_id?itemImg(l.cover_item_id,'Backdrop',520):'';
-  return `<div class="lib-card" onclick="nav('/library/${l.id}')">
-    ${cover?`<img class="img" src="${cover}" onerror="this.outerHTML='<div class=\\'img\\'></div>'">`:'<div class="img"></div>'}
-    <div class="name">${esc(l.name)}</div><div class="sub">${esc(l.type)} · ${l.item_count} 项</div></div>`;
+  const cover=l.cover_item_id?itemImg(l.cover_item_id,'Backdrop',260):'';
+  return `<button class="lib-card" onclick="nav('/library/${l.id}')" aria-label="打开媒体库 ${esc(l.name)}">
+    <span class="head"><span class="thumb">${cover?`<img src="${cover}" alt="" onerror="this.remove()">`:esc((l.name||'?').slice(0,1))}</span>
+    <span><span class="name">${esc(l.name)}</span><span class="small muted" style="display:block">${esc(libTypeName(l.type))}${l.mode==='readonly'?' · 只读':''}</span></span></span>
+    <span class="meta"><span class="num">${(l.item_count||0).toLocaleString()} 项</span><span>${esc(libTypeName(l.type))}库</span></span></button>`;
 }
 function posterCard(it){
   const pos=it.user_data&&it.user_data.position_ticks;
-  return `<div class="poster-card" onclick="nav('/item/${it.id}')">
-    <img class="img" loading="lazy" src="${itemImg(it.id,'Primary',288)}" onerror="this.style.visibility='hidden'">
-    <div class="name">${esc(it.name)}</div>
-    <div class="sub">${it.year||''}${it.rating?' · ★ '+Number(it.rating).toFixed(1):''}${pos?' · 已看 '+Math.round(pos/1e7/60)+' 分钟':''}</div></div>`;
+  const played=it.user_data&&it.user_data.played;
+  return `<button class="poster-card" onclick="nav('/item/${it.id}')" aria-label="查看《${esc(it.name)}》详情">
+    <span class="art" style="display:block"><span class="fallback">${esc(it.name)}</span><img loading="lazy" alt="" src="${itemImg(it.id,'Primary',336)}" onerror="this.remove()">
+    ${it.rating?`<span class="rate num">${Number(it.rating).toFixed(1)}</span>`:''}
+    ${pos?'<span class="bar"><i style="width:45%"></i></span>':''}</span>
+    <span class="name" style="display:block">${esc(it.name)}</span>
+    <span class="sub" style="display:block">${it.year||''}${played?' · 已看':''}${pos?' · 已看 '+Math.round(pos/1e7/60)+' 分钟':''}</span></button>`;
 }
 async function pageLibraries(c){
-  c.innerHTML='<h2>媒体库</h2><div id="libs-body"><div class="empty">加载中…</div></div>';
+  c.innerHTML=pageHead('媒体库','点任意一个库进去浏览，扫库和刮削在管理页操作。')+'<div id="libs-body"><div class="empty">加载中…</div></div>';
   try{
     const j=await api('/api/libraries');
     const ls=j.libraries||[];
-    $('#libs-body').innerHTML=ls.length?'<div class="grid-libs">'+ls.map(libCard).join('')+'</div>':'<div class="empty">还没有媒体库</div>';
+    $('#libs-body').innerHTML=ls.length?'<div class="lib-grid">'+ls.map(libCard).join('')+'</div>':'<div class="empty"><b>还没有媒体库</b>建好库并扫库后会出现在这里。</div>';
   }catch(e){$('#libs-body').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 async function pageLibrary(c,id,query){
@@ -400,8 +517,8 @@ async function pageLibrary(c,id,query){
     const genre=query.get('genre')||'';
     const year=query.get('year')||'';
     const facets=await api('/api/facets?library_id='+id).catch(()=>({}));
-    c.innerHTML=`<h2>${esc(l.name)}</h2>
-      <div class="row" style="margin-bottom:16px">
+    c.innerHTML=pageHead(l.name,libTypeName(l.type)+'库 · '+(l.item_count||0).toLocaleString()+' 项，排序和筛选即时生效。')+`
+      <div class="toolbar">
         <select style="width:auto" onchange="nav('/library/${id}?sort='+this.value)">
           <option value="name" ${sort==='name'?'selected':''}>按名称</option>
           <option value="year_desc" ${sort==='year_desc'?'selected':''}>年份新→旧</option>
@@ -419,11 +536,11 @@ async function pageLibrary(c,id,query){
     if(year)qs+='&year='+encodeURIComponent(year);
     const j=await api('/api/libraries/'+id+'/items'+qs);
     const items=j.items||[];
-    $('#lib-items').innerHTML=items.length?'<div class="grid-posters">'+items.map(posterCard).join('')+'</div>':'<div class="empty">这个库还是空的，扫一次库试试</div>';
+    $('#lib-items').innerHTML=items.length?'<div class="grid-posters">'+items.map(posterCard).join('')+'</div>':'<div class="empty"><b>这个库还是空的</b>扫一次库，或检查路径下有没有媒体文件。</div>';
   }catch(e){c.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 async function pageSearch(c,q){
-  c.innerHTML=`<h2>搜索</h2><div class="row"><input id="sq" style="flex:1" placeholder="输入关键词" value="${esc(q)}" onkeydown="if(event.key==='Enter')nav('/search?q='+encodeURIComponent(this.value))"><button class="btn" onclick="nav('/search?q='+encodeURIComponent(document.getElementById('sq').value))">搜索</button></div><div id="sres" style="margin-top:20px"></div>`;
+  c.innerHTML=pageHead('搜索','影片、剧集一起搜，结果点开看详情。')+`<div class="row"><input id="sq" style="flex:1" placeholder="输入关键词" value="${esc(q)}" onkeydown="if(event.key==='Enter')nav('/search?q='+encodeURIComponent(this.value))"><button class="btn" onclick="nav('/search?q='+encodeURIComponent(document.getElementById('sq').value))">搜索</button></div><div id="sres" style="margin-top:20px"></div>`;
   if(!q)return;
   $('#sres').innerHTML='<div class="empty">搜索中…</div>';
   try{
@@ -442,58 +559,65 @@ async function pageItem(c,id){
     const files=it.files||[];
     const pos=it.user_data?it.user_data.position_ticks:0;
     const played=it.user_data&&it.user_data.played;
-    let html=`<div class="hero">
-      <img class="bg" src="${itemImg(it.id,'Backdrop',1280)}" onerror="this.remove()">
-      <div class="fg">
-        <img class="poster" src="${itemImg(it.id,'Primary',320)}" onerror="this.style.visibility='hidden'">
-        <div class="meta">
+    const fav=it.user_data&&it.user_data.favorite;
+    let html=`<div class="detail-card"><div class="detail-top">
+        <img class="detail-poster" src="${itemImg(it.id,'Primary',380)}" alt="" onerror="this.outerHTML='<div class=\\'detail-poster-fallback\\'>${esc(it.name)}</div>'">
+        <div class="detail-meta">
           <h1>${esc(it.name)}</h1>
-          <div class="row small muted">
-            ${it.year?`<span>${it.year}</span>`:''}
-            ${it.rating?`<span>★ ${Number(it.rating).toFixed(1)}</span>`:''}
-            ${it.douban_rating?`<span>豆瓣 ${Number(it.douban_rating).toFixed(1)}</span>`:''}
-            ${it.mdblist_rating?`<span>MDB ${Number(it.mdblist_rating).toFixed(1)}</span>`:''}
-            <span>${esc(it.type)}</span>
+          <div class="facts">
+            ${it.year?`<span class="num">${it.year}</span>`:''}
+            ${it.rating?`<span>评分 <b class="num">${Number(it.rating).toFixed(1)}</b></span>`:''}
+            ${it.douban_rating?`<span>豆瓣 <b class="num">${Number(it.douban_rating).toFixed(1)}</b></span>`:''}
+            ${it.mdblist_rating?`<span>MDB <b class="num">${Number(it.mdblist_rating).toFixed(1)}</b></span>`:''}
+            <span>${esc({movie:'电影',series:'剧集',season:'季',episode:'集'}[it.type]||it.type)}</span>
             ${it.locked?'<span class="badge warn">已锁定</span>':''}
             ${played?'<span class="badge ok">已看</span>':''}
+            ${fav?'<span class="badge blue">已收藏</span>':''}
           </div>
-          ${(it.genres||[]).length?`<div class="row" style="margin-top:8px">${it.genres.map(g=>`<span class="badge">${esc(g)}</span>`).join('')}</div>`:''}
-          ${it.overview?`<p class="small" style="margin-top:12px;max-width:640px">${esc(it.overview)}</p>`:''}
-          ${it.scrape_candidate_tmdb_id&&!it.tmdb_id?`<p class="small" style="margin-top:8px;max-width:640px">刮削待识别：候选「${esc(it.scrape_candidate_name||'')}」（TMDB ${esc(it.scrape_candidate_tmdb_id)}，置信度 ${Math.round((it.scrape_candidate_score||0)*100)}%）未自动应用，可点「手动识别」确认。</p>`:''}
-          <div class="row" style="margin-top:16px">
-            ${files.map((f,i)=>`<button class="btn" onclick="playItem(${it.id},${f.id},${pos||0})">▶ 播放${files.length>1?' 版本'+(i+1):''}</button>`).join('')}
+          ${(it.genres||[]).length?`<div class="row">${it.genres.map(g=>`<span class="badge">${esc(g)}</span>`).join('')}</div>`:''}
+          ${it.overview?`<p class="small muted" style="margin-top:14px;max-width:68ch">${esc(it.overview)}</p>`:'<p class="small muted" style="margin-top:14px">暂无简介'+(isAdmin?'，可点下方「重新刮削」补齐。':'。')+'</p>'}
+          ${it.scrape_candidate_tmdb_id&&!it.tmdb_id?`<p class="small" style="margin-top:10px;max-width:68ch">刮削待识别：候选「${esc(it.scrape_candidate_name||'')}」（TMDB ${esc(it.scrape_candidate_tmdb_id)}，置信度 ${Math.round((it.scrape_candidate_score||0)*100)}%）未自动应用，可点「手动识别」确认。</p>`:''}
+          <div class="row" style="margin-top:18px">
+            ${files.map((f,i)=>`<button class="btn" onclick="playItem(${it.id},${f.id},${pos||0})">${ico('play')}${pos?'继续播放':'播放'}${files.length>1?' 版本'+(i+1):''}</button>`).join('')}
             <button class="btn secondary" onclick="togglePlayed(${it.id},${played?'false':'true'})">${played?'标为未看':'标为已看'}</button>
+            <button class="btn secondary" onclick="toggleFavorite(${it.id},${fav?'false':'true'})">${ico('heart')}${fav?'取消收藏':'收藏'}</button>
           </div>
-          ${isAdmin?`<div class="row" style="margin-top:8px">
-            <button class="btn secondary sm" onclick="scrapeItem(${it.id})">重新刮削</button>
-            <button class="btn secondary sm" onclick="fetchRatings(${it.id})">拉取评分</button>
-            ${it.type==='season'?`<button class="btn secondary sm" onclick="detectMarkers(${it.id})">检测片头片尾</button>`:''}
-            <button class="btn secondary sm" onclick="identifyDlg(${it.id})">手动识别</button>
-            <button class="btn secondary sm" onclick="toggleLock(${it.id},${it.locked?'false':'true'})">${it.locked?'解锁元数据':'锁定元数据'}</button>
-            <button class="btn danger-soft sm" onclick="deleteItemDlg(${it.id})">深度删除</button>
+          ${isAdmin?`<div class="admin-ops">
+            <div class="tiny muted" style="margin-bottom:10px;font-weight:700">管理操作</div>
+            <div class="row">
+              <button class="btn secondary sm" onclick="scrapeItem(${it.id})">重新刮削</button>
+              <button class="btn secondary sm" onclick="fetchRatings(${it.id})">拉取评分</button>
+              ${it.type==='season'?`<button class="btn secondary sm" onclick="detectMarkers(${it.id})">检测片头片尾</button>`:''}
+              <button class="btn secondary sm" onclick="identifyDlg(${it.id})">手动识别</button>
+              <button class="btn secondary sm" onclick="toggleLock(${it.id},${it.locked?'false':'true'})">${it.locked?'解锁元数据':'锁定元数据'}</button>
+            </div>
+            <div class="danger-zone row">
+              <button class="btn danger-soft sm" onclick="deleteItemDlg(${it.id})">深度删除</button>
+              <span class="tiny muted">删条目和媒体文件，不可恢复，操作前二次确认。</span>
+            </div>
           </div>`:''}
         </div>
-      </div>
-    </div>
-    <div id="player"></div>`;
+      </div></div>
+    <div id="player" style="margin-top:16px"></div>`;
     if(it.children&&it.children.length){
       if(it.type==='series'){
-        html+='<h3>季</h3><div class="grid-posters">'+it.children.map(ch=>posterCard(ch)).join('')+'</div>';
+        html+='<div class="sec-head"><h3>季</h3></div><div class="grid-posters">'+it.children.map(ch=>posterCard(ch)).join('')+'</div>';
       }else{
-        html+='<h3>集</h3>'+it.children.map(ep=>`<div class="ep-row" onclick="nav('/item/${ep.id}')">
-          <img src="${itemImg(ep.id,'Primary',240)}" onerror="this.style.visibility='hidden'">
-          <div><div style="font-weight:600">${ep.episode_number?ep.episode_number+'. ':''}${esc(ep.name)}</div>
-          <div class="tiny muted">${esc(ep.premiere_date||'')} ${ep.overview?esc(ep.overview.slice(0,80)):''}</div></div></div>`).join('');
+        html+='<div class="sec-head"><h3>集</h3></div>'+it.children.map(ep=>`<button class="ep-row" onclick="nav('/item/${ep.id}')">
+          <img src="${itemImg(ep.id,'Primary',248)}" alt="" onerror="this.style.visibility='hidden'">
+          <span style="flex:1;min-width:0"><span style="font-weight:600;display:block">${ep.episode_number?ep.episode_number+'. ':''}${esc(ep.name)}</span>
+          <span class="tiny muted" style="display:block">${esc(ep.premiere_date||'')} ${ep.overview?esc(ep.overview.slice(0,80)):''}</span></span>
+          ${ep.user_data&&ep.user_data.played?'<span class="badge ok">已看</span>':''}</button>`).join('');
       }
     }
     if(it.people&&it.people.length){
-      html+='<h3>演职员</h3><div class="people-row">'+it.people.map(p=>`<div class="person-card" onclick="nav('/person/${p.id}')">
-        <img src="${p.has_image?imgURL('/api/people/'+p.id+'/image?maxWidth=192'):''}" onerror="this.style.visibility='hidden'">
-        <div class="n">${esc(p.name)}</div><div class="c">${esc(p.character||p.role||'')}</div></div>`).join('')+'</div>';
+      html+='<div class="sec-head"><h3>演职员</h3></div><div class="people-row">'+it.people.map(p=>`<button class="person-card" onclick="nav('/person/${p.id}')" aria-label="查看 ${esc(p.name)}">
+        ${p.has_image?`<img src="${imgURL('/api/people/'+p.id+'/image?maxWidth=204')}" alt="" onerror="this.outerHTML='<span class=\\'face\\'>${esc((p.name||'?').slice(0,1))}</span>'">`:`<span class="face">${esc((p.name||'?').slice(0,1))}</span>`}
+        <span class="n" style="display:block">${esc(p.name)}</span><span class="c" style="display:block">${esc(p.character||p.role||'')}</span></button>`).join('')+'</div>';
     }
     if(files.length){
-      html+='<h3>文件</h3><div class="card"><table><tr><th>路径</th><th>大小</th><th>码率</th></tr>'+
-        files.map(f=>`<tr><td class="tiny">${esc(f.path)}</td><td>${fmtSize(f.size)}</td><td>${f.bitrate?Math.round(f.bitrate/1000)+' kbps':'-'}</td></tr>`).join('')+'</table></div>';
+      html+='<div class="sec-head"><h3>文件</h3></div><div class="card"><table><tr><th>路径</th><th>大小</th><th>码率</th></tr>'+
+        files.map(f=>`<tr><td class="tiny">${esc(f.path)}</td><td class="num">${fmtSize(f.size)}</td><td class="num">${f.bitrate?Math.round(f.bitrate/1000)+' kbps':'-'}</td></tr>`).join('')+'</table></div>';
     }
     html+='<div id="subs"></div>';
     c.innerHTML=html;
@@ -502,6 +626,9 @@ async function pageItem(c,id){
 }
 async function togglePlayed(id,played){
   try{await api('/api/items/'+id+'/userdata',{method:'POST',body:JSON.stringify({played})});render()}catch(e){toast(e.message)}
+}
+async function toggleFavorite(id,favorite){
+  try{await api('/api/items/'+id+'/userdata',{method:'POST',body:JSON.stringify({favorite})});toast(favorite?'已收藏':'已取消收藏');render()}catch(e){toast(e.message)}
 }
 async function scrapeItem(id){
   toast('刮削中…');
@@ -523,10 +650,10 @@ async function identifySearch(id){
   try{
     const j=await api('/api/items/'+id+'/identify/search',{method:'POST',body:JSON.stringify({query:$('#idq').value})});
     const rs=j.results||[];
-    el.innerHTML=rs.length?rs.map(r=>`<div class="ep-row" onclick="identifyApply(${id},${r.tmdb_id})">
+    el.innerHTML=rs.length?rs.map(r=>`<button class="ep-row" onclick="identifyApply(${id},${r.tmdb_id})">
       <img src="${r.poster_path?('https://image.tmdb.org/t/p/w92'+r.poster_path):''}" onerror="this.style.visibility='hidden'">
-      <div><div style="font-weight:600">${esc(r.title)}</div><div class="tiny muted">${esc((r.date||'').slice(0,10))} · TMDB ${r.tmdb_id} · ★ ${r.rating||'-'}</div>
-      <div class="tiny muted">${esc((r.overview||'').slice(0,90))}</div></div></div>`).join(''):'<div class="empty">没搜到候选</div>';
+      <div><div style="font-weight:600">${esc(r.title)}</div><div class="tiny muted">${esc((r.date||'').slice(0,10))} · TMDB ${r.tmdb_id} · 评分 ${r.rating||'-'}</div>
+      <div class="tiny muted">${esc((r.overview||'').slice(0,90))}</div></div></button>`).join(''):'<div class="empty">没搜到候选</div>';
   }catch(e){el.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 async function identifyApply(id,tmdbID){
@@ -583,13 +710,15 @@ async function pagePerson(c,id){
     const j=await api('/api/people/'+id);
     const p=j.person;
     const list=j.items||[];
-    c.innerHTML=`<div class="hero"><div class="fg">
-      <img class="poster" src="${p.has_image?imgURL('/api/people/'+p.id+'/image?maxWidth=320'):''}" onerror="this.style.visibility='hidden'">
-      <div class="meta"><h1>${esc(p.name)}</h1><div class="small muted">${p.tmdb_id?'TMDB '+esc(p.tmdb_id):''}</div></div></div></div>
-      <h3>作品</h3>${list.length?'<div class="grid-posters">'+list.map(posterCard).join('')+'</div>':'<div class="empty">没有关联条目</div>'}`;
+    const facts=[p.birthday?'生于 '+p.birthday:'',p.deathday?'卒于 '+p.deathday:'',p.place_of_birth||'',p.tmdb_id?'TMDB '+p.tmdb_id:'',p.imdb_id?'IMDb '+p.imdb_id:''].filter(Boolean);
+    c.innerHTML=`<div class="detail-card"><div class="detail-top">
+      ${p.has_image?`<img class="detail-poster" src="${imgURL('/api/people/'+p.id+'/image?maxWidth=380')}" alt="" onerror="this.outerHTML='<div class=\\'detail-poster-fallback\\'>${esc(p.name)}</div>'">`:`<div class="detail-poster-fallback">${esc(p.name)}</div>`}
+      <div class="detail-meta"><h1>${esc(p.name)}</h1>
+      ${facts.length?`<div class="facts">${facts.map(f=>`<span>${esc(f)}</span>`).join('')}</div>`:'<p class="small muted" style="margin-top:12px">暂无生卒/出生地信息，刮削补齐后显示。</p>'}
+      <p class="small muted">共 ${list.length} 部关联作品。</p></div></div></div>
+      <div class="sec-head"><h3>作品</h3></div>${list.length?'<div class="grid-posters">'+list.map(posterCard).join('')+'</div>':'<div class="empty"><b>没有关联条目</b>这个人物还没有关联到可见的影视条目。</div>'}`;
   }catch(e){c.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
-// ---------- admin ----------
 function pageAdmin(c,sub){
   if(!(me&&me.is_admin)){c.innerHTML='<div class="empty">需要管理员权限</div>';return}
   const pages={dashboard:admDashboard,libraries:admLibraries,metadata:admMetadata,pending:admPending,selfcheck:admSelfCheck,users:admUsers,scheduler:admScheduler,backup:admBackup,notify:admNotify,logs:admLogs,system:admSystem,plugins:admPlugins};
@@ -597,7 +726,7 @@ function pageAdmin(c,sub){
 }
 // ---------- pending identification (batch 5b) ----------
 async function admPending(c){
-  c.innerHTML=`<h2>待识别</h2>
+  c.innerHTML=`${pageHead('待识别','低置信度候选停在这里等你确认，不会自己乱匹配。')}
     <p class="muted small">自动刮削匹配置信度低于阈值、未自动应用的条目。候选来自刮削时记录的最佳匹配；「用候选识别」直接按候选 TMDB ID 刮削，「手动搜索」可另选。</p>
     <div id="pending-body"><div class="empty">加载中…</div></div>`;
   try{
@@ -644,7 +773,7 @@ async function pendingApply(id,tmdbID){
 }
 // ---------- self-check (batch 5b) ----------
 async function admSelfCheck(c){
-  c.innerHTML=`<h2>自检</h2>
+  c.innerHTML=`${pageHead('自检','只读检查先行，修复先预览（dry-run）再执行。')}
     <p class="muted small">只读报告，不修改任何数据。重复字幕只指同源重复（同一外挂文件两条、mediainfo 混入外挂轨）；内嵌与外挂同语言并存合法、都保留。文件本身不动；mediainfo 污染可用下方按钮先预览（dry-run）再修复。计数精确，示例最多 50 条；大库需逐文件 stat 与查字幕目录，可能需要一些时间。</p>
     <div class="row" style="margin-bottom:16px"><button class="btn secondary" onclick="render()">重新检查</button><span id="sc-time" class="tiny muted"></span></div>
     <div id="selfcheck-body"><div class="empty">检查中…</div></div>`;
@@ -652,7 +781,7 @@ async function admSelfCheck(c){
     const j=await api('/api/admin/self-check');
     const t=j.totals||{},dup=j.duplicate_subtitles||{},miss=j.missing_mediainfo||{},sc=j.scrape||{},or=j.orphans||{},mi=j.mediainfo_inconsistency||{},ms=j.missing_subtitles||{};
     $('#sc-time').textContent='生成于 '+fmtTime(j.generated_at);
-    const stat=(v,k)=>`<div class="stat-card"><div class="v">${v||0}</div><div class="k">${k}</div></div>`;
+    const stat=(v,k)=>`<div class="stat-card"><div class="top"><span class="k">${k}</span><span class="ic">${ico('check')}</span></div><div class="v num">${v||0}</div></div>`;
     const issueName={missing_file:'文件缺失',no_files:'无文件',parent_missing:'父级缺失',series_missing:'剧集缺失',library_missing:'媒体库缺失'};
     $('#selfcheck-body').innerHTML=`
       <div class="stat-grid">
@@ -745,7 +874,7 @@ async function saveCoverCfg(){
   try{await api('/api/admin/settings/cover',{method:'POST',body:JSON.stringify({font_url:$('#cv-font').value})});toast('已保存')}catch(e){toast(e.message)}
 }
 async function admPlugins(c){
-  c.innerHTML=`<h2>插件</h2>
+  c.innerHTML=`${pageHead('插件','仓库带 ed25519 签名校验，未签名插件不安装。')}
     <h3>插件仓库（ed25519 签名）</h3><div class="card"><div class="form-grid">
       <div class="full"><label>仓库索引地址（index.json）</label><input id="pl-repo" placeholder="https://…/index.json"></div>
       <div class="full"><label>仓库公钥（base64）</label><input id="pl-pub" placeholder="base64 ed25519 公钥"></div>
@@ -777,7 +906,7 @@ async function uninstallPlugin(name){
   });
 }
 async function admDashboard(c){
-  c.innerHTML='<h2>仪表盘</h2><div id="dash"><div class="empty">加载中…</div></div>';
+  c.innerHTML=pageHead('仪表盘','服务是否健康、库有多大、谁在看，先看这三件事。')+'<div id="dash"><div class="empty">加载中…</div></div>';
   try{
     const [st,dg,libs,sess]=await Promise.all([api('/api/admin/status'),api('/api/admin/diagnostics'),api('/api/libraries'),api('/api/admin/sessions')]);
     const up=st.uptime_sec||0;
@@ -785,12 +914,12 @@ async function admDashboard(c){
     const playing=Object.values(dg.playing||{}).reduce((a,b)=>a+b,0);
     $('#dash').innerHTML=`
       <div class="stat-grid">
-        <div class="stat-card"><div class="v">${dg.items||0}</div><div class="k">媒体条目</div></div>
-        <div class="stat-card"><div class="v">${dg.libraries||0}</div><div class="k">媒体库</div></div>
-        <div class="stat-card"><div class="v">${st.users||0}</div><div class="k">用户</div></div>
-        <div class="stat-card"><div class="v">${playing}</div><div class="k">正在播放</div></div>
-        <div class="stat-card"><div class="v">${dg.memory?dg.memory.alloc_mb:0} MB</div><div class="k">内存占用 / 上限 ${st.memory_limit_mb} MB</div></div>
-        <div class="stat-card"><div class="v">${upStr}</div><div class="k">已运行</div></div>
+        <div class="stat-card"><div class="top"><span class="k">媒体条目</span><span class="ic">${ico('film')}</span></div><div class="v num">${(dg.items||0).toLocaleString()}</div><div class="d">全部媒体库合计</div></div>
+        <div class="stat-card"><div class="top"><span class="k">媒体库</span><span class="ic">${ico('grid')}</span></div><div class="v num">${dg.libraries||0}</div><div class="d">已建媒体库</div></div>
+        <div class="stat-card"><div class="top"><span class="k">用户</span><span class="ic">${ico('users')}</span></div><div class="v num">${st.users||0}</div><div class="d">注册账号</div></div>
+        <div class="stat-card"><div class="top"><span class="k">正在播放</span><span class="ic">${ico('play')}</span></div><div class="v num">${playing}</div><div class="d">当前播放会话</div></div>
+        <div class="stat-card"><div class="top"><span class="k">内存占用</span><span class="ic">${ico('gauge')}</span></div><div class="v num">${dg.memory?dg.memory.alloc_mb:0} MB</div><div class="d">上限 ${st.memory_limit_mb} MB</div></div>
+        <div class="stat-card"><div class="top"><span class="k">已运行</span><span class="ic">${ico('clock')}</span></div><div class="v num">${upStr}</div><div class="d">版本 ${esc(st.version)}</div></div>
       </div>
       <h3>服务</h3><div class="card"><table>
         <tr><td class="muted">版本</td><td>${esc(st.version)}</td></tr>
@@ -802,8 +931,8 @@ async function admDashboard(c){
   }catch(e){$('#dash').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 async function admLibraries(c){
-  c.innerHTML=`<h2>媒体库管理</h2>
-    <div class="row" style="margin-bottom:16px"><button class="btn" onclick="libEditDlg(0)">＋ 新建媒体库</button></div>
+  c.innerHTML=`${pageHead('媒体库管理','扫库、刮削、探测、评分、封面，任务进度就地显示。')}
+    <div class="row" style="margin-bottom:16px"><button class="btn" onclick="libEditDlg(0)">${ico('plus')}新建媒体库</button></div>
     <div id="liblist"><div class="empty">加载中…</div></div>`;
   try{
     const j=await api('/api/libraries');
@@ -813,8 +942,8 @@ async function admLibraries(c){
         <div><strong>${esc(l.name)}</strong> <span class="badge">${esc(l.type)}</span> <span class="badge ${l.mode==='readonly'?'warn':''}">${l.mode==='readonly'?'只读':'正常'}</span>
         <div class="tiny muted">${(l.paths||[]).map(esc).join('、')} · ${l.item_count} 项${l.scrape_language?' · 刮削语言 '+esc(l.scrape_language):''}</div></div>
         <div class="row">
-          <button class="btn secondary sm" onclick="moveLib(${l.id},-1)" ${i===0?'disabled':''}>↑</button>
-          <button class="btn secondary sm" onclick="moveLib(${l.id},1)" ${i===ls.length-1?'disabled':''}>↓</button>
+          <button class="btn secondary sm" onclick="moveLib(${l.id},-1)" ${i===0?'disabled':''} aria-label="上移">${ico('up')}</button>
+          <button class="btn secondary sm" onclick="moveLib(${l.id},1)" ${i===ls.length-1?'disabled':''} aria-label="下移">${ico('down')}</button>
           <button class="btn secondary sm" onclick="scanLib(${l.id})">扫库</button>
           <button class="btn secondary sm" onclick="scrapeLib(${l.id})">刮削</button>
           <button class="btn secondary sm" onclick="probeLib(${l.id})">探测</button>
@@ -907,7 +1036,7 @@ async function dirPicker(path){
     el.innerHTML=`<div class="card" style="margin-top:8px"><div class="row" style="justify-content:space-between"><span class="small mono">${esc(path)}</span>
       <span class="row"><button class="btn ghost sm" onclick="dirPicker('${esc(parent)}')">上级</button>
       <button class="btn secondary sm" onclick="pickDir('${esc(path)}')">选这个目录</button></span></div>
-      ${(j.directories||j.dirs||[]).map(d=>`<div class="nav-item" onclick="dirPicker('${esc(d.path)}')">▸ ${esc(d.name)}</div>`).join('')||'<div class="tiny muted">无子目录</div>'}</div>`;
+      ${(j.directories||j.dirs||[]).map(d=>`<button class="nav-item" onclick="dirPicker('${esc(d.path)}')">${ico('folder')}${esc(d.name)}</button>`).join('')||'<div class="tiny muted">无子目录</div>'}</div>`;
   }catch(e){el.innerHTML='<p class="err small">'+esc(e.message)+'</p>'}
 }
 function pickDir(p){
@@ -933,7 +1062,7 @@ async function saveLib(id){
   }catch(e){toast(e.message)}
 }
 async function admMetadata(c){
-  c.innerHTML=`<h2>元数据</h2>
+  c.innerHTML=`${pageHead('元数据','刮削和评分源的密钥只存服务器，页面不回显明文。')}
     <h3>TMDB 刮削</h3><div class="card"><div class="form-grid">
       <div class="full"><label>API Key（v3 密钥或 v4 令牌）</label><input id="sc-key" placeholder="留空不改"></div>
       <div><label>语言</label><input id="sc-lang" placeholder="zh-CN"></div>
@@ -998,9 +1127,9 @@ async function doMerge(fromID){
   try{await api('/api/people/merge',{method:'POST',body:JSON.stringify({from_id:fromID,to_id:parseInt($('#mg-to').value)})});closeModal();toast('已合并');loadPeople()}catch(e){toast(e.message)}
 }
 async function admUsers(c){
-  c.innerHTML=`<h2>用户</h2>
+  c.innerHTML=`${pageHead('用户','按用户控制可见媒体库，普通用户看不到管理入口。')}
     <div class="row" style="margin-bottom:16px">
-      <button class="btn" onclick="userDlg(0)">＋ 新建用户</button>
+      <button class="btn" onclick="userDlg(0)">${ico('plus')}新建用户</button>
       <button class="btn secondary" onclick="importDlg()">批量导入</button>
       <button class="btn secondary" onclick="batchUsers('enable')">批量启用</button>
       <button class="btn secondary" onclick="batchUsers('disable')">批量禁用</button>
@@ -1117,8 +1246,8 @@ async function doImport(preview){
   }catch(e){toast(e.message)}
 }
 async function admScheduler(c){
-  c.innerHTML=`<h2>计划任务</h2>
-    <div class="row" style="margin-bottom:16px"><button class="btn" onclick="taskDlg(0)">＋ 新建任务</button></div>
+  c.innerHTML=`${pageHead('计划任务','定时扫库、刮削和清理，运行历史可查。')}
+    <div class="row" style="margin-bottom:16px"><button class="btn" onclick="taskDlg(0)">${ico('plus')}新建任务</button></div>
     <div class="card" id="tasklist"><div class="empty">加载中…</div></div>
     <h3>运行历史</h3><div class="card" id="runlist"><div class="empty">加载中…</div></div>`;
   try{
@@ -1165,7 +1294,7 @@ async function saveTask(id){
 async function runTask(id){try{await api('/api/admin/tasks/'+id+'/run',{method:'POST'});toast('已开始')}catch(e){toast(e.message)}}
 async function delTask(id){confirmDlg('删除任务','确定删除？',async()=>{try{await api('/api/admin/tasks/'+id,{method:'DELETE'});render()}catch(e){toast(e.message)}})}
 async function admBackup(c){
-  c.innerHTML=`<h2>备份</h2>
+  c.innerHTML=`${pageHead('备份','配置和数据库一起备份，还原分阶段、重启后生效。')}
     <div class="row" style="margin-bottom:16px">
       <button class="btn" onclick="createBackup()">立即备份</button>
       <input type="file" id="bkfile" style="flex:1;max-width:320px"><button class="btn secondary" onclick="uploadBackup()">上传备份</button>
@@ -1195,7 +1324,7 @@ async function restoreBackup(name){
 async function delBackup(name){confirmDlg('删除备份','确定删除？',async()=>{try{await api('/api/admin/backups/'+encodeURIComponent(name),{method:'DELETE'});render()}catch(e){toast(e.message)}})}
 function restartDlg(){confirmDlg('重启服务','现在重启？（容器会自动拉起）',async()=>{try{await api('/api/admin/restart',{method:'POST'});toast('重启中，稍等刷新页面')}catch(e){toast(e.message)}})}
 async function admNotify(c){
-  c.innerHTML=`<h2>通知</h2>
+  c.innerHTML=`${pageHead('通知','入库、任务失败时通知到你选的渠道。')}
     <h3>Webhook</h3><div class="card">
       <label>Webhook URL（Emby 格式事件：入库/播放/刮削/备份）</label><input id="wh-url" placeholder="https://…">
     </div>
@@ -1230,7 +1359,7 @@ async function saveNotify(){
 }
 async function testNotify(){try{await api('/api/admin/settings/notify/test',{method:'POST'});toast('已发送')}catch(e){toast(e.message)}}
 async function admLogs(c){
-  c.innerHTML=`<h2>日志</h2>
+  c.innerHTML=`${pageHead('日志','按级别筛选，错误带上下文。')}
     <div class="row" style="margin-bottom:12px">
       <select id="log-level" style="width:auto"><option value="">全部级别</option><option value="INFO">INFO</option><option value="WARN">WARN</option><option value="ERROR">ERROR</option></select>
       <button class="btn secondary" onclick="loadLogs()">刷新</button>
@@ -1251,7 +1380,7 @@ function downloadLogs(){
   }).catch(e=>toast(e.message));
 }
 async function admSystem(c){
-  c.innerHTML=`<h2>系统</h2>
+  c.innerHTML=`${pageHead('系统','通用设置、API 密钥和诊断。')}
     <h3>通用设置</h3><div class="card">
       <div class="switch-row"><span>定时扫库后自动刮削</span><label class="switch"><input type="checkbox" id="g-autoscrape"><span class="track"></span><span class="thumb"></span></label></div>
       <div class="switch-row"><span>信任反代 IP（X-Forwarded-For）</span><label class="switch"><input type="checkbox" id="g-trust"><span class="track"></span><span class="thumb"></span></label></div>
