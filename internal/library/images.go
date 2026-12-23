@@ -20,12 +20,12 @@ import (
 // falling back to Thumb for Primary and to the metadata fallback dir.
 func (s *Service) ImagePath(itemID int64, typ string) (string, error) {
 	var p string
-	err := s.db().QueryRow(`SELECT path FROM item_images WHERE item_id = ? AND type = ? LIMIT 1`, itemID, typ).Scan(&p)
+	err := s.db().QueryRow(`SELECT path FROM item_images WHERE item_id = ? AND type = ? ORDER BY sort_order, id LIMIT 1`, itemID, typ).Scan(&p)
 	if err == nil && fileExists(p) {
 		return p, nil
 	}
 	if typ == "Primary" {
-		if err := s.db().QueryRow(`SELECT path FROM item_images WHERE item_id = ? AND type = 'Thumb' LIMIT 1`, itemID).Scan(&p); err == nil && fileExists(p) {
+		if err := s.db().QueryRow(`SELECT path FROM item_images WHERE item_id = ? AND type = 'Thumb' ORDER BY sort_order, id LIMIT 1`, itemID).Scan(&p); err == nil && fileExists(p) {
 			return p, nil
 		}
 	}
@@ -46,7 +46,7 @@ func (s *Service) ImagePath(itemID int64, typ string) (string, error) {
 // uses libwebp via purego; if the library is unavailable it falls back to
 // JPEG (the returned path's extension shows the actual format).
 func (s *Service) ResizedImage(srcPath string, maxWidth int, format string) (string, error) {
-	if maxWidth <= 0 {
+	if maxWidth <= 0 && format != "webp" {
 		return srcPath, nil
 	}
 	info, err := os.Stat(srcPath)
@@ -69,8 +69,14 @@ func (s *Service) ResizedImage(srcPath string, maxWidth int, format string) (str
 	}
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
-	if w <= maxWidth {
+	if maxWidth <= 0 {
+		maxWidth = w // webp conversion only, no downscale
+	}
+	if w <= maxWidth && format != "webp" {
 		return srcPath, nil
+	}
+	if w < maxWidth {
+		maxWidth = w
 	}
 	nh := h * maxWidth / w
 	if nh < 1 {

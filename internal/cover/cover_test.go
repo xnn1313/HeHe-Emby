@@ -56,8 +56,8 @@ func TestCoverGenerate(t *testing.T) {
 	if err != nil || len(data) < 1000 {
 		t.Fatalf("cover = %d bytes, %v", len(data), err)
 	}
-	if !bytes.HasPrefix(data, []byte{0xFF, 0xD8}) {
-		t.Fatal("cover is not JPEG")
+	if !bytes.HasPrefix(data, []byte{0xFF, 0xD8}) && !bytes.HasPrefix(data, []byte("RIFF")) {
+		t.Fatal("cover is neither JPEG nor WebP (batch8 default format)")
 	}
 	apng := svc.CoverPath(l.ID, true)
 	if apng == "" {
