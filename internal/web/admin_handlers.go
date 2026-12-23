@@ -13,6 +13,7 @@ import (
 
 	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
+	"hehe-emby/internal/backup"
 	"hehe-emby/internal/memlimit"
 	"hehe-emby/internal/notify"
 	"hehe-emby/internal/scheduler"
@@ -313,6 +314,10 @@ func (s *server) adminDeleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.deps.Scheduler.DeleteTask(id); err != nil {
+		if errors.Is(err, scheduler.ErrBuiltinTask) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "builtin task cannot be deleted, disable it instead"})
+			return
+		}
 		writeErr(w, err)
 		return
 	}
@@ -360,16 +365,28 @@ func (s *server) adminListBackups(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) adminCreateBackup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IncludeMetadata *bool `json:"include_metadata"`
+		IncludeMetadata *bool    `json:"include_metadata"`
+		Categories      []string `json:"categories"`
+		Keep            *int     `json:"keep"`
+		KeepDays        *int     `json:"keep_days"`
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	st := s.deps.Store.Get()
-	meta := false
-	if v, _ := st.GetSetting(notify.SettingBackupMeta); v == "1" {
-		meta = true
+	cats := req.Categories
+	if len(cats) == 0 {
+		if saved, _ := st.GetSetting(settingBackupCategories); saved != "" {
+			json.Unmarshal([]byte(saved), &cats)
+		}
 	}
-	if req.IncludeMetadata != nil {
-		meta = *req.IncludeMetadata
+	if req.IncludeMetadata != nil && !*req.IncludeMetadata && len(req.Categories) == 0 {
+		// legacy toggle: drop metadata from the selection
+		var filtered []string
+		for _, c := range cats {
+			if c != "metadata" {
+				filtered = append(filtered, c)
+			}
+		}
+		cats = filtered
 	}
 	keep := notify.DefaultBackupKeep
 	if v, _ := st.GetSetting(notify.SettingBackupKeep); v != "" {
@@ -377,14 +394,29 @@ func (s *server) adminCreateBackup(w http.ResponseWriter, r *http.Request) {
 			keep = n
 		}
 	}
-	info, err := s.deps.Backup.Create(meta, keep)
+	if req.Keep != nil && *req.Keep > 0 {
+		keep = *req.Keep
+	}
+	keepDays := 0
+	if v, _ := st.GetSetting(settingBackupKeepDays); v != "" {
+		keepDays, _ = strconv.Atoi(v)
+	}
+	if req.KeepDays != nil {
+		keepDays = *req.KeepDays
+	}
+	info, err := s.createSelectiveBackup(cats, "manual", keep, keepDays)
 	if err != nil {
+		s.emit(activity.TypeBackupFailed, "", actorName(r), "", map[string]any{"error": err.Error()})
 		writeErr(w, err)
 		return
 	}
-	if s.deps.Notify != nil {
-		s.deps.Notify.Notify(notify.EventBackupDone, "备份完成", info.Name)
+	if len(req.Categories) > 0 {
+		data, _ := json.Marshal(cats)
+		st.SetSetting(settingBackupCategories, string(data))
 	}
+	st.SetSetting(settingBackupKeepDays, strconv.Itoa(keepDays))
+	s.emit(activity.TypeBackupCreated, "", actorName(r), info.Name,
+		map[string]any{"name": info.Name, "size": info.Size})
 	writeJSON(w, http.StatusCreated, map[string]any{"backup": info})
 }
 
@@ -422,19 +454,30 @@ func (s *server) adminUploadBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminStageRestore(w http.ResponseWriter, r *http.Request) {
-	m, err := s.deps.Backup.StageRestore(r.PathValue("name"))
+	var req struct {
+		Categories []string `json:"categories"`
+	}
+	json.NewDecoder(r.Body).Decode(&req)
+	m, err := s.deps.Backup.StageRestoreCategories(r.PathValue("name"), req.Categories, actorName(r))
 	if err != nil {
+		s.emit(activity.TypeBackupFailed, "", actorName(r), r.PathValue("name"),
+			map[string]any{"name": r.PathValue("name"), "error": err.Error(), "stage": "restore"})
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.emit(activity.TypeBackupRestored, "", actorName(r), r.PathValue("name"),
+		map[string]any{"name": r.PathValue("name"), "staged": true, "categories": req.Categories})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "staged",
 		"manifest": m,
+		"pending":  backup.PendingRestoreInfo(s.deps.ConfigDir),
 		"note":     "restore applies on next restart; the previous database is kept as .prev",
 	})
 }
 
 func (s *server) adminRestart(w http.ResponseWriter, r *http.Request) {
+	s.emit(activity.TypeSystemRestart, "", actorName(r), "",
+		map[string]any{"version": s.deps.Version, "reason": "admin"})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restarting"})
 	go func() {
 		time.Sleep(500 * time.Millisecond)
@@ -447,11 +490,23 @@ func (s *server) adminRestart(w http.ResponseWriter, r *http.Request) {
 func (s *server) getNotifySettings(w http.ResponseWriter, r *http.Request) {
 	tg := s.deps.Notify.TelegramConfig()
 	tokenSet := tg.BotToken != ""
+	tokenTail := tg.MaskToken()
 	tg.BotToken = ""
+	records, _ := s.deps.Notify.ListWebhooks()
+	if records == nil {
+		records = []notify.WebhookRecord{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"webhooks":           s.deps.Notify.Webhooks(),
-		"telegram":           tg,
-		"telegram_token_set": tokenSet,
+		"webhooks":            s.deps.Notify.Webhooks(),
+		"webhook_records":     records,
+		"telegram":            tg,
+		"telegram_token_set":  tokenSet,
+		"telegram_token_tail": tokenTail,
+		"event_types":         activity.Registry(),
+		"switches": map[string]any{
+			notify.ChannelWebhook:  s.deps.Notify.Switches(notify.ChannelWebhook),
+			notify.ChannelTelegram: s.deps.Notify.Switches(notify.ChannelTelegram),
+		},
 	})
 }
 
@@ -459,14 +514,18 @@ func (s *server) setNotifySettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Webhooks []notify.Webhook `json:"webhooks"`
 		Telegram *struct {
-			BotToken   *string  `json:"bot_token"`
-			ChatID     string   `json:"chat_id"`
-			Enabled    bool     `json:"enabled"`
-			Categories []string `json:"categories"`
-			QuietStart string   `json:"quiet_start"`
-			QuietEnd   string   `json:"quiet_end"`
-			BotEnabled *bool    `json:"bot_enabled"`
-			Whitelist  []string `json:"whitelist"`
+			BotToken       *string  `json:"bot_token"`
+			ChatID         string   `json:"chat_id"`
+			ChatIDs        []string `json:"chat_ids"`
+			Enabled        bool     `json:"enabled"`
+			Categories     []string `json:"categories"`
+			QuietStart     string   `json:"quiet_start"`
+			QuietEnd       string   `json:"quiet_end"`
+			Timezone       *string  `json:"timezone"`
+			SummaryMinutes *int     `json:"summary_minutes"`
+			Proxy          *string  `json:"proxy"`
+			BotEnabled     *bool    `json:"bot_enabled"`
+			Whitelist      []string `json:"whitelist"`
 		} `json:"telegram"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -482,9 +541,23 @@ func (s *server) setNotifySettings(w http.ResponseWriter, r *http.Request) {
 	if req.Telegram != nil {
 		cur := s.deps.Notify.TelegramConfig()
 		tg := notify.Telegram{
-			BotToken: cur.BotToken, ChatID: req.Telegram.ChatID, Enabled: req.Telegram.Enabled,
+			BotToken: cur.BotToken, ChatID: req.Telegram.ChatID, ChatIDs: cur.ChatIDs,
+			Enabled:    req.Telegram.Enabled,
 			Categories: req.Telegram.Categories, QuietStart: req.Telegram.QuietStart, QuietEnd: req.Telegram.QuietEnd,
+			Timezone: cur.Timezone, SummaryMinutes: cur.SummaryMinutes, Proxy: cur.Proxy,
 			BotEnabled: cur.BotEnabled, Whitelist: cur.Whitelist,
+		}
+		if req.Telegram.ChatIDs != nil {
+			tg.ChatIDs = req.Telegram.ChatIDs
+		}
+		if req.Telegram.Timezone != nil {
+			tg.Timezone = *req.Telegram.Timezone
+		}
+		if req.Telegram.SummaryMinutes != nil {
+			tg.SummaryMinutes = *req.Telegram.SummaryMinutes
+		}
+		if req.Telegram.Proxy != nil {
+			tg.Proxy = *req.Telegram.Proxy
 		}
 		if req.Telegram.BotEnabled != nil {
 			tg.BotEnabled = *req.Telegram.BotEnabled
@@ -492,7 +565,9 @@ func (s *server) setNotifySettings(w http.ResponseWriter, r *http.Request) {
 		if req.Telegram.Whitelist != nil {
 			tg.Whitelist = req.Telegram.Whitelist
 		}
-		if req.Telegram.BotToken != nil && !strings.HasPrefix(*req.Telegram.BotToken, "•") {
+		if req.Telegram.BotToken != nil && *req.Telegram.BotToken != "" &&
+			!strings.HasPrefix(*req.Telegram.BotToken, "•") &&
+			!strings.HasPrefix(*req.Telegram.BotToken, "****") {
 			tg.BotToken = *req.Telegram.BotToken
 		}
 		if err := s.deps.Notify.SetTelegram(tg); err != nil {
@@ -587,6 +662,12 @@ func (s *server) diagnostics(w http.ResponseWriter, r *http.Request) {
 		"database": s.deps.DBKind(),
 		"playing":  s.deps.PlayState.Counts(),
 	}
+	if s.deps.Activity != nil {
+		out["activity_dropped"] = s.deps.Activity.Dropped()
+	}
+	if lm := s.latestMetrics(); lm != nil {
+		out["latest_metrics"] = lm
+	}
 	if libs, err := s.deps.Library.ListLibraries(); err == nil {
 		total := 0
 		for _, l := range libs {
@@ -660,10 +741,29 @@ func (s *server) adminActivity(w http.ResponseWriter, r *http.Request) {
 	if severity == "" {
 		severity = q.Get("level")
 	}
+	if q.Has("cursor") {
+		cursor, _ := strconv.ParseInt(q.Get("cursor"), 10, 64)
+		events, next, total, err := s.deps.Activity.ListCursor(q.Get("type"), severity, cursor, limit)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if events == nil {
+			events = []activity.Event{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"events": events, "total": total, "next_cursor": next,
+			"dropped": s.deps.Activity.Dropped(),
+		})
+		return
+	}
 	events, total, err := s.deps.Activity.List(q.Get("type"), severity, limit, offset)
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if events == nil {
+		events = []activity.Event{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"events": events, "total": total, "dropped": s.deps.Activity.Dropped(),
