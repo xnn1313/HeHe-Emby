@@ -94,7 +94,14 @@ func NewHandler(d Deps) http.Handler {
 	if s.deps.Activity == nil && d.Store != nil {
 		s.deps.Activity = activity.NewService(d.Store, nil)
 	}
+	// Batch 5: activity events drive notifications. Main also wires
+	// this; doing it here keeps tests/embedders consistent.
+	if s.deps.Activity != nil && s.deps.Notify != nil && s.deps.Activity.OnEvent == nil {
+		s.deps.Activity.OnEvent = s.deps.Notify.HandleActivity
+	}
 	s.refreshRateSettings()
+	s.loadRateConfig()
+	s.applySavedLogLevels()
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", s.health)
@@ -145,6 +152,21 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/admin/tasks/runs/{id}/cancel", s.requireAdmin(s.adminCancelRun))
 	mux.HandleFunc("GET /api/admin/activity", s.requireAdmin(s.adminActivity))
 	mux.HandleFunc("GET /api/admin/login-failures", s.requireAdmin(s.adminLoginFailures))
+	mux.HandleFunc("GET /api/admin/event-types", s.requireAdmin(s.eventTypes))
+	mux.HandleFunc("PUT /api/admin/settings/notify/switches", s.requireAdmin(s.setNotifySwitches))
+	mux.HandleFunc("GET /api/admin/webhooks", s.requireAdmin(s.listWebhooks))
+	mux.HandleFunc("POST /api/admin/webhooks", s.requireAdmin(s.createWebhook))
+	mux.HandleFunc("PUT /api/admin/webhooks/{id}", s.requireAdmin(s.updateWebhook))
+	mux.HandleFunc("DELETE /api/admin/webhooks/{id}", s.requireAdmin(s.deleteWebhook))
+	mux.HandleFunc("POST /api/admin/webhooks/{id}/test", s.requireAdmin(s.testWebhook))
+	mux.HandleFunc("POST /api/admin/settings/notify/telegram/test", s.requireAdmin(s.testTelegram))
+	s.registerBatch6Routes(mux)
+	s.registerBatch7Routes(mux)
+	s.registerBatch8Routes(mux)
+	s.registerBatch9Routes(mux)
+	mux.HandleFunc("GET /api/admin/metrics", s.requireAdmin(s.metrics))
+	mux.HandleFunc("GET /api/admin/update-check", s.requireAdmin(s.updateCheck))
+	mux.HandleFunc("GET /api/admin/now-playing", s.requireAdmin(s.nowPlaying))
 	mux.HandleFunc("GET /api/admin/backups", s.requireAdmin(s.adminListBackups))
 	mux.HandleFunc("POST /api/admin/backups", s.requireAdmin(s.adminCreateBackup))
 	mux.HandleFunc("POST /api/admin/backups/upload", s.requireAdmin(s.adminUploadBackup))
@@ -158,7 +180,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/admin/settings/general", s.requireAdmin(s.getGeneralSettings))
 	mux.HandleFunc("POST /api/admin/settings/general", s.requireAdmin(s.setGeneralSettings))
 	mux.HandleFunc("GET /api/admin/diagnostics", s.requireAdmin(s.diagnostics))
-	mux.HandleFunc("GET /api/admin/logs", s.requireAdmin(s.adminLogs))
+	mux.HandleFunc("GET /api/admin/logs", s.requireAdmin(s.searchLogs))
 	mux.HandleFunc("GET /debug/pprof/", s.requireAdmin(s.pprofIndex))
 	mux.HandleFunc("GET /debug/pprof/profile", s.requireAdmin(s.pprofProfile))
 	mux.HandleFunc("GET /debug/pprof/symbol", s.requireAdmin(s.pprofSymbol))
@@ -349,6 +371,12 @@ type server struct {
 	scrapeJobs map[string]*scrapeJob
 	rateMode   string // reject | log
 	trustProxy bool
+	// batch 5: update-check cache + ratelimit event throttle
+	updateMu   sync.Mutex
+	update     updateCache
+	updateURL  string // overridable in tests
+	rateEmitMu sync.Mutex
+	rateEmitAt map[string]time.Time
 }
 
 // classifyRate maps a request path to its rate-limit category.
@@ -369,8 +397,10 @@ func classifyRate(path string) ratelimit.Category {
 	case strings.Contains(p, "/images/") || strings.HasSuffix(p, "/image") ||
 		strings.HasSuffix(p, "/cover"):
 		return ratelimit.Image
-	case strings.Contains(p, "/videos/") || strings.HasSuffix(p, "/playbackinfo"):
+	case strings.HasSuffix(p, "/playbackinfo"):
 		return ratelimit.Playback
+	case strings.Contains(p, "/videos/"):
+		return ratelimit.Stream
 	case strings.HasPrefix(p, "/api/admin/"):
 		return ratelimit.Admin
 	case p == "/emby/items" || strings.HasSuffix(p, "/items") ||
@@ -397,27 +427,48 @@ func classifyRate(path string) ratelimit.Category {
 func (s *server) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cat := classifyRate(r.URL.Path)
-		key := s.clientIP(r)
+		ip := s.clientIP(r)
+		key := ip
 		anon := true
+		var user *auth.User
 		if cat != ratelimit.Login && cat != ratelimit.Auth && len(credentialCandidates(r)) > 0 {
-			user, rateKey, ok := s.authenticateWithKey(r)
+			var rateKey string
+			var ok bool
+			user, rateKey, ok = s.authenticateWithKey(r)
 			r = r.WithContext(context.WithValue(r.Context(), authCtxKey,
 				authAttempt{attempted: true, user: user}))
 			if ok {
-				key, anon = rateKey, false
+				// batch 7: key by user+IP so one account behind many
+				// IPs and many accounts behind one NAT both bounded.
+				key, anon = rateKey+"|"+ip, false
 			}
 		}
-		if ok, retry := s.deps.Limiter.AllowRetry(cat, key, anon); !ok {
-			if s.rateMode == "log" {
-				s.log.Warn("rate limit exceeded (log only)", "category", string(cat), "path", r.URL.Path)
-			} else {
-				secs := int(retry.Seconds()) + 1
-				if secs < 1 {
-					secs = 1
+		cfg := ratelimit.GetConfig()
+		dec := ratelimit.Decide(cat)
+		exempt := ipWhitelisted(ip, cfg.Whitelist) ||
+			(cfg.ExemptAdmin && user != nil && user.IsAdmin && user.APIKeyScope == "") ||
+			(cfg.ExemptAPIKey && user != nil && user.APIKeyScope != "")
+		if dec.Enabled && !exempt && s.deps.Limiter != nil {
+			if ok, retry := s.deps.Limiter.AllowWithLimit(cat, key, anon, dec.Limit); !ok {
+				mode := dec.Mode
+				if s.rateMode == "log" {
+					mode = "record"
 				}
-				w.Header().Set("Retry-After", strconv.Itoa(secs))
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limited"})
-				return
+				ratelimit.RecordLimited(dec.SpecCat, key, ip, r.URL.Path, mode)
+				if mode == "record" {
+					s.log.Warn("rate limit exceeded (record only)", "category", dec.SpecCat, "path", r.URL.Path)
+				} else {
+					secs := int(retry.Seconds()) + 1
+					if secs < 1 {
+						secs = 1
+					}
+					s.emitRateLimited(cat, key, r.URL.Path)
+					w.Header().Set("Retry-After", strconv.Itoa(secs))
+					writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limited"})
+					return
+				}
+			} else {
+				ratelimit.RecordAllowed(dec.SpecCat)
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -447,14 +498,16 @@ func (s *server) refreshRateSettings() {
 // clientIP resolves the caller IP, honoring X-Forwarded-For only when
 // proxy trust is on (frp/no-IP deployments turn it off).
 func (s *server) clientIP(r *http.Request) string {
-	if s.trustProxy {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	// XFF honored only when the direct peer is a trusted proxy
+	// (batch 7 CIDR list; empty list + trust_proxy = legacy any-peer).
+	if s.isTrustedProxy(host) {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			return strings.TrimSpace(strings.Split(xff, ",")[0])
 		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
 	}
 	return host
 }
@@ -592,11 +645,17 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("login", "user", user.Name, "ip", ip)
+	s.emit(activity.TypeAuthLoginSuccess, "", user.Name, ip,
+		map[string]any{"user_id": user.ID, "ip": ip, "client": "web"})
 	setSessionCookie(w, token)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": user})
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
+	if u := currentUser(r); u != nil {
+		s.emit(activity.TypeAuthLogout, "", u.Name, s.clientIP(r),
+			map[string]any{"user_id": u.ID, "ip": s.clientIP(r), "client": "web"})
+	}
 	if token := bearerToken(r); token != "" {
 		s.deps.Auth.Logout(token)
 	}
@@ -1030,6 +1089,25 @@ func embyCaseInsensitive(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// emitRateLimited records ratelimit.blocked at most once a minute
+// per key+category so a flood cannot drown the activity stream.
+func (s *server) emitRateLimited(cat ratelimit.Category, key, path string) {
+	k := string(cat) + "|" + key
+	s.rateEmitMu.Lock()
+	if s.rateEmitAt == nil {
+		s.rateEmitAt = map[string]time.Time{}
+	}
+	last := s.rateEmitAt[k]
+	if time.Since(last) < time.Minute {
+		s.rateEmitMu.Unlock()
+		return
+	}
+	s.rateEmitAt[k] = time.Now()
+	s.rateEmitMu.Unlock()
+	s.emit(activity.TypeRateLimitBlocked, "", key, path,
+		map[string]any{"ip": key, "path": path, "category": string(cat)})
 }
 
 // emit records one activity event (batch-0 foundation). Nil-safe and
