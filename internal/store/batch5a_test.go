@@ -89,8 +89,8 @@ func TestBatch5aMigration0014Upgrade(t *testing.T) {
 		t.Fatalf("migrate to 0014: %v", err)
 	}
 	var cnt int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&cnt); err != nil || cnt != 18 {
-		t.Fatalf("schema_migrations = %d, %v; want 18", cnt, err)
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&cnt); err != nil || cnt != 19 {
+		t.Fatalf("schema_migrations = %d, %v; want 19", cnt, err)
 	}
 
 	var providerIDs, imdbID, imagePath string

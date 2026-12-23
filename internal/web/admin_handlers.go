@@ -21,31 +21,57 @@ import (
 // permFields carries library-permission fields shared by user
 // create/update/batch requests.
 type permFields struct {
-	EnableAllFolders         *bool   `json:"enable_all_folders"`
-	EnabledFolderIDs         []int64 `json:"enabled_folder_ids"`
-	EnableMediaPlayback      *bool   `json:"enable_media_playback"`
-	EnableContentDownloading *bool   `json:"enable_content_downloading"`
-	EnableContentDeletion    *bool   `json:"enable_content_deletion"`
-	UploadLimitMbps          *int    `json:"upload_limit_mbps"`
-	HidePlayedInLatest       *bool   `json:"hide_played_in_latest"`
-	MaxConcurrentPerm        *int    `json:"max_concurrent_perm"`
+	EnableAllFolders           *bool          `json:"enable_all_folders"`
+	EnabledFolderIDs           []int64        `json:"enabled_folder_ids"`
+	EnableMediaPlayback        *bool          `json:"enable_media_playback"`
+	EnableContentDownloading   *bool          `json:"enable_content_downloading"`
+	EnableContentDeletion      *bool          `json:"enable_content_deletion"`
+	UploadLimitMbps            *int           `json:"upload_limit_mbps"`
+	HidePlayedInLatest         *bool          `json:"hide_played_in_latest"`
+	MaxConcurrentPerm          *int           `json:"max_concurrent_perm"`
+	IsHidden                   *bool          `json:"is_hidden"`
+	UploadBurstMB              *int           `json:"upload_burst_mb"`
+	EnableAllDevices           *bool          `json:"enable_all_devices"`
+	EnabledDevices             []string       `json:"enabled_devices"`
+	DeleteFolderIDs            []int64        `json:"delete_folder_ids"`
+	RemoteBitrateLimitBps      *int64         `json:"remote_bitrate_limit_bps"`
+	EnableRemoteAccess         *bool          `json:"enable_remote_access"`
+	EnableUserPreferenceAccess *bool          `json:"enable_user_preference_access"`
+	EnableSubtitleDownloading  *bool          `json:"enable_subtitle_downloading"`
+	EnableSubtitleManagement   *bool          `json:"enable_subtitle_management"`
+	Configuration              map[string]any `json:"configuration"`
 }
 
 func (pf permFields) hasPerms() bool {
 	return pf.EnableAllFolders != nil || pf.EnabledFolderIDs != nil ||
 		pf.EnableMediaPlayback != nil || pf.EnableContentDownloading != nil ||
-		pf.EnableContentDeletion != nil || pf.UploadLimitMbps != nil || pf.HidePlayedInLatest != nil
+		pf.EnableContentDeletion != nil || pf.UploadLimitMbps != nil || pf.HidePlayedInLatest != nil ||
+		pf.IsHidden != nil || pf.UploadBurstMB != nil || pf.EnableAllDevices != nil ||
+		pf.EnabledDevices != nil || pf.DeleteFolderIDs != nil || pf.RemoteBitrateLimitBps != nil ||
+		pf.EnableRemoteAccess != nil || pf.EnableUserPreferenceAccess != nil ||
+		pf.EnableSubtitleDownloading != nil || pf.EnableSubtitleManagement != nil || pf.Configuration != nil
 }
 
 func (pf permFields) toUpdate() auth.UserUpdate {
 	return auth.UserUpdate{
 		EnableAllFolders: pf.EnableAllFolders, EnabledFolderIDs: pf.EnabledFolderIDs,
-		EnableMediaPlayback:      pf.EnableMediaPlayback,
-		EnableContentDownloading: pf.EnableContentDownloading,
-		EnableContentDeletion:    pf.EnableContentDeletion,
-		UploadLimitMbps:          pf.UploadLimitMbps,
-		HidePlayedInLatest:       pf.HidePlayedInLatest,
-		MaxConcurrent:            pf.MaxConcurrentPerm,
+		EnableMediaPlayback:        pf.EnableMediaPlayback,
+		EnableContentDownloading:   pf.EnableContentDownloading,
+		EnableContentDeletion:      pf.EnableContentDeletion,
+		UploadLimitMbps:            pf.UploadLimitMbps,
+		HidePlayedInLatest:         pf.HidePlayedInLatest,
+		MaxConcurrent:              pf.MaxConcurrentPerm,
+		IsHidden:                   pf.IsHidden,
+		UploadBurstMB:              pf.UploadBurstMB,
+		EnableAllDevices:           pf.EnableAllDevices,
+		EnabledDevices:             pf.EnabledDevices,
+		DeleteFolderIDs:            pf.DeleteFolderIDs,
+		RemoteBitrateLimitBps:      pf.RemoteBitrateLimitBps,
+		EnableRemoteAccess:         pf.EnableRemoteAccess,
+		EnableUserPreferenceAccess: pf.EnableUserPreferenceAccess,
+		EnableSubtitleDownloading:  pf.EnableSubtitleDownloading,
+		EnableSubtitleManagement:   pf.EnableSubtitleManagement,
+		Configuration:              pf.Configuration,
 	}
 }
 
@@ -57,14 +83,16 @@ func (s *server) adminListUsers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	writeJSON(w, http.StatusOK, map[string]any{"users": users,
+		"global_upload_limit_mbps": s.deps.Auth.GlobalUploadLimitMbps()})
 }
 
 func (s *server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name     string `json:"name"`
-		Password string `json:"password"`
-		IsAdmin  bool   `json:"is_admin"`
+		Name          string `json:"name"`
+		Password      string `json:"password"`
+		IsAdmin       bool   `json:"is_admin"`
+		MaxConcurrent *int   `json:"max_concurrent"`
 		permFields
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -76,8 +104,12 @@ func (s *server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if req.hasPerms() {
-		if u2, err := s.deps.Auth.UpdateUser(u.ID, req.toUpdate()); err == nil {
+	if req.hasPerms() || req.MaxConcurrent != nil {
+		up := req.toUpdate()
+		if req.MaxConcurrent != nil {
+			up.MaxConcurrent = req.MaxConcurrent
+		}
+		if u2, err := s.deps.Auth.UpdateUser(u.ID, up); err == nil {
 			u = u2
 		}
 	}

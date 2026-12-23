@@ -267,6 +267,10 @@ func (s *server) itemSubtitles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) uploadSubtitle(w http.ResponseWriter, r *http.Request) {
+	if !currentUser(r).CanManageSubtitles() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "subtitle management not allowed"})
+		return
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
@@ -323,6 +327,10 @@ func (s *server) uploadSubtitle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteSubtitle(w http.ResponseWriter, r *http.Request) {
+	if !currentUser(r).CanManageSubtitles() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "subtitle management not allowed"})
+		return
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})

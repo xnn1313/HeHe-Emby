@@ -35,7 +35,7 @@ func TestOpenMigrateAndSettings(t *testing.T) {
 	}
 	defer s2.Close()
 	var cnt int
-	if err := s2.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&cnt); err != nil || cnt != 18 {
-		t.Fatalf("schema_migrations = %d, %v; want 18", cnt, err)
+	if err := s2.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&cnt); err != nil || cnt != 19 {
+		t.Fatalf("schema_migrations = %d, %v; want 19", cnt, err)
 	}
 }

@@ -125,21 +125,25 @@ type tokenBucket struct {
 var userUploadLimiter = &uploadLimiter{bucket: map[int64]*tokenBucket{}}
 
 // wait blocks until n bytes may be sent at rateBps, reserving tokens
-// (may go negative = debt, repaid by later waits).
-func (l *uploadLimiter) wait(userID int64, rateBps float64, n int) {
+// (may go negative = debt, repaid by later waits). burstBytes caps
+// the bucket (<=0 means one second of rate).
+func (l *uploadLimiter) wait(userID int64, rateBps, burstBytes float64, n int) {
 	if rateBps <= 0 || n <= 0 {
 		return
+	}
+	if burstBytes <= 0 {
+		burstBytes = rateBps
 	}
 	l.mu.Lock()
 	b := l.bucket[userID]
 	if b == nil {
-		b = &tokenBucket{tokens: rateBps, last: time.Now()} // 1s burst
+		b = &tokenBucket{tokens: burstBytes, last: time.Now()}
 		l.bucket[userID] = b
 	}
 	now := time.Now()
 	b.tokens += now.Sub(b.last).Seconds() * rateBps
-	if b.tokens > rateBps {
-		b.tokens = rateBps
+	if b.tokens > burstBytes {
+		b.tokens = burstBytes
 	}
 	b.last = now
 	b.tokens -= float64(n)
@@ -154,8 +158,9 @@ func (l *uploadLimiter) wait(userID int64, rateBps float64, n int) {
 // does not expose io.ReaderFrom, so ServeContent falls back to Write.
 type throttledWriter struct {
 	http.ResponseWriter
-	userID  int64
-	rateBps float64
+	userID     int64
+	rateBps    float64
+	burstBytes float64
 }
 
 func (t *throttledWriter) Write(p []byte) (int, error) {
@@ -166,7 +171,7 @@ func (t *throttledWriter) Write(p []byte) (int, error) {
 		if len(chunk) > 64*1024 {
 			chunk = chunk[:64*1024]
 		}
-		userUploadLimiter.wait(t.userID, t.rateBps, len(chunk))
+		userUploadLimiter.wait(t.userID, t.rateBps, t.burstBytes, len(chunk))
 		n, err := t.ResponseWriter.Write(chunk)
 		total += n
 		if err != nil || n < len(chunk) {
@@ -177,12 +182,19 @@ func (t *throttledWriter) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// maybeThrottle wraps w when the user has an upload cap (admins exempt).
-func maybeThrottle(w http.ResponseWriter, u *auth.User) http.ResponseWriter {
-	if u == nil || u.IsAdmin || u.UploadLimitMbps <= 0 {
+// maybeThrottle wraps w when the user's effective upload cap is
+// positive (admins exempt). Three-state per-user limit: -1 follows
+// the global cap, 0 unlimited, >0 Mbps.
+func (s *server) maybeThrottle(w http.ResponseWriter, u *auth.User) http.ResponseWriter {
+	if u == nil || u.IsAdmin {
 		return w
 	}
-	return &throttledWriter{ResponseWriter: w, userID: u.ID, rateBps: float64(u.UploadLimitMbps) * 1e6 / 8}
+	mbps := s.deps.Auth.EffectiveUploadMbps(u)
+	if mbps <= 0 {
+		return w
+	}
+	return &throttledWriter{ResponseWriter: w, userID: u.ID,
+		rateBps: float64(mbps) * 1e6 / 8, burstBytes: float64(u.UploadBurstMB) * 1e6}
 }
 
 // applyDTOOptions honors EnableImageTypes / EnableImages /

@@ -42,7 +42,7 @@ import (
 	"hehe-emby/internal/web"
 )
 
-const version = "0.17.0"
+const version = "0.18.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -235,6 +235,7 @@ func run() error {
 	handler := web.NewHandler(web.Deps{
 		Version:     version,
 		ServerName:  cfg.ServerName,
+		ConfigDir:   cfg.ConfigDir,
 		Auth:        authSvc,
 		Library:     libSvc,
 		Scrape:      scrapeSvc,
