@@ -164,6 +164,11 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/admin/settings/scrape", s.requireAdmin(s.getScrapeSettings))
 	mux.HandleFunc("POST /api/admin/settings/scrape", s.requireAdmin(s.setScrapeSettings))
 	mux.HandleFunc("GET /api/admin/scrape/status", s.requireAdmin(s.scrapeQueueStatus))
+	mux.HandleFunc("GET /api/admin/self-check", s.requireAdmin(s.selfCheck))
+	mux.HandleFunc("POST /api/admin/self-check/repair-mediainfo", s.requireAdmin(s.repairMediainfo))
+	mux.HandleFunc("GET /api/admin/pending-identification", s.requireAdmin(s.pendingIdentification))
+	mux.HandleFunc("POST /api/admin/pending-identification/{id}/retry", s.requireAdmin(s.pendingIdentificationAction("retry")))
+	mux.HandleFunc("POST /api/admin/pending-identification/{id}/cancel", s.requireAdmin(s.pendingIdentificationAction("cancel")))
 
 	// M1: libraries, browsing, images, scan notifications.
 	mux.HandleFunc("GET /api/libraries", s.requireAuth(s.listLibraries))
@@ -189,6 +194,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/people", s.requireAdmin(s.listPeople))
 	mux.HandleFunc("GET /api/people/{id}", s.requireAuth(s.getPerson))
 	mux.HandleFunc("POST /api/people/merge", s.requireAdmin(s.mergePeople))
+	mux.HandleFunc("POST /api/people/dedupe", s.requireAdmin(s.dedupePeople))
 	mux.HandleFunc("POST /api/people/{id}/hide", s.requireAdmin(s.hidePerson))
 	mux.HandleFunc("POST /api/libraries/{id}/scrape", s.requireAdmin(s.scrapeLibrary))
 	mux.HandleFunc("GET /api/libraries/{id}/scrape-status", s.requireAuth(s.scrapeStatus))
@@ -916,7 +922,11 @@ var embyQueryCanon = map[string]string{
 	"genreids": "GenreIds", "personids": "PersonIds", "years": "Years",
 	"genres": "Genres", "studios": "Studios", "studioids": "StudioIds",
 	"person": "Person", "sortby": "SortBy", "sortorder": "SortOrder",
-	"fields": "Fields", "groupitems": "GroupItems", "seriesid": "SeriesId",
+	"tmdbid": "TmdbId", "imdbid": "ImdbId", "providerids": "ProviderIds",
+	"providerid": "ProviderId", "persontmdbid": "PersonTmdbId",
+	"personimdbid": "PersonImdbId", "personproviderids": "PersonProviderIds",
+	"personproviderid": "PersonProviderId",
+	"fields":           "Fields", "groupitems": "GroupItems", "seriesid": "SeriesId",
 	"seasonid": "SeasonId", "client": "Client", "mediatypes": "MediaTypes",
 	"includenextup": "IncludeNextUp", "enableimagetypes": "EnableImageTypes",
 	"imagetypelimit": "ImageTypeLimit", "enableuserdata": "EnableUserData",

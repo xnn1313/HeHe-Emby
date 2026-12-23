@@ -151,17 +151,20 @@ func embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[str
 	if pd := embyPremiereDate(it.PremiereDate); pd != "" {
 		dto["PremiereDate"] = pd
 	}
-	providerIds := map[string]string{}
+	itemIDs := library.NormalizeProviderIDs(it.ProviderIDs)
+	if itemIDs == nil {
+		itemIDs = map[string]string{}
+	}
 	if it.TmdbID != "" {
-		providerIds["Tmdb"] = it.TmdbID
+		itemIDs["tmdb"] = it.TmdbID
 	}
 	if it.ImdbID != "" {
-		providerIds["Imdb"] = it.ImdbID
+		itemIDs["imdb"] = strings.ToLower(it.ImdbID)
 	}
 	if it.DoubanID != "" {
-		providerIds["Douban"] = it.DoubanID
+		itemIDs["douban"] = it.DoubanID
 	}
-	if len(providerIds) > 0 {
+	if providerIds := embyProviderIdsMap(itemIDs); providerIds != nil {
 		dto["ProviderIds"] = providerIds
 	}
 	if it.Rating > 0 {
@@ -698,6 +701,8 @@ func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
 				lq.Types, lq.Type = overlay.Types, ""
 			}
 			lq.ExcludeTypes = overlay.ExcludeTypes
+			lq.AnyProviderIDs = overlay.AnyProviderIDs
+			lq.PersonIDs = overlay.PersonIDs
 			lq.IsPlayed, lq.IsFavorite, lq.IsResumable = overlay.IsPlayed, overlay.IsFavorite, overlay.IsResumable
 			if overlay.Sort != "" {
 				lq.Sort, lq.SortDesc = overlay.Sort, overlay.SortDesc
@@ -706,6 +711,90 @@ func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
 	}
 	if lq.ParentID > 0 && !s.canSeeItem(user, lq.ParentID) {
 		writeJSON(w, http.StatusOK, map[string]any{"Items": []map[string]any{}, "TotalRecordCount": 0, "StartIndex": lq.Offset})
+		return
+	}
+	// IncludeItemTypes=Person (with AnyProviderIdEquals=imdb.nm... /
+	// tmdb.123, SearchTerm, PersonIds, IsFavorite): people are not
+	// items rows, so they are queried from people with the same
+	// library-visibility restriction. Mixed type lists return the
+	// item page plus matching people; totals add up.
+	wantPerson, itemTypes := false, []string{}
+	for _, t := range lq.Types {
+		if t == "person" {
+			wantPerson = true
+		} else {
+			itemTypes = append(itemTypes, t)
+		}
+	}
+	if wantPerson {
+		visible, restricted := visibleFor(user)
+		people, peopleTotal, err := s.deps.Library.PeopleListFilteredVisible(
+			lq.LibraryID, lq.Search, nil, lq.AnyProviderIDs, 500, 0, visible, restricted)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if len(lq.PersonIDs) > 0 {
+			keep := map[int64]bool{}
+			for _, id := range lq.PersonIDs {
+				keep[id] = true
+			}
+			filtered := people[:0]
+			for _, p := range people {
+				if keep[p.ID] {
+					filtered = append(filtered, p)
+				}
+			}
+			people, peopleTotal = filtered, len(filtered)
+		}
+		if lq.IsFavorite != nil {
+			filtered := people[:0]
+			for _, p := range people {
+				if s.deps.Library.PersonFavorite(userID, p.ID) == *lq.IsFavorite {
+					filtered = append(filtered, p)
+				}
+			}
+			people, peopleTotal = filtered, len(filtered)
+		}
+		personItems := []map[string]any{}
+		for _, p := range people {
+			personItems = append(personItems, s.personDTO(p, userID))
+		}
+		if len(itemTypes) == 0 && len(lq.Types) > 0 {
+			// Person-only: paginate people.
+			total := peopleTotal
+			page := personItems
+			if lq.Offset > len(page) {
+				page = []map[string]any{}
+			} else if lq.Offset > 0 {
+				page = page[lq.Offset:]
+			}
+			if lq.Limit >= 0 && len(page) > lq.Limit {
+				page = page[:lq.Limit]
+			}
+			if lq.Limit < 0 {
+				page = []map[string]any{}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"Items": page, "TotalRecordCount": total, "StartIndex": lq.Offset,
+			})
+			return
+		}
+		lq.Types = itemTypes
+		summaries, total, err := s.deps.Library.ListItems(lq)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		items := []map[string]any{}
+		for _, sum := range summaries {
+			items = append(items, embySummaryDTO(sum))
+		}
+		applyDTOOptions(items, r, user)
+		items = append(items, personItems...)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"Items": items, "TotalRecordCount": total + peopleTotal, "StartIndex": lq.Offset,
+		})
 		return
 	}
 	summaries, total, err := s.deps.Library.ListItems(lq)
@@ -844,6 +933,9 @@ func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
 	people := []map[string]any{}
 	for _, p := range detail.People {
 		person := map[string]any{"Id": strconv.FormatInt(p.ID, 10), "Name": p.Name, "Role": p.Character, "Type": p.Role}
+		if ids := embyProviderIds(p); ids != nil {
+			person["ProviderIds"] = ids
+		}
 		if p.HasImage {
 			person["PrimaryImageTag"] = "1"
 			if info, err := os.Stat(p.ImagePath); err == nil {
@@ -913,14 +1005,19 @@ var textSubtitleCodecs = map[string]bool{
 
 // mediaStreamsFromProbe builds Emby MediaStreams from stored ffprobe JSON;
 // falls back to a minimal video stream when not probed yet (codec left
-// empty rather than lying with the container name).
-func mediaStreamsFromProbe(f library.ItemFile) []map[string]any {
+// empty rather than lying with the container name). Embedded subtitle
+// occurrences in hiddenEmbedded (same-source duplicates: mediainfo
+// external contamination / repeated index) are omitted; every other
+// stream keeps its ffprobe index. Embedded + external same language
+// both present.
+func mediaStreamsFromProbe(f library.ItemFile, hiddenEmbedded map[int]map[int]bool) []map[string]any {
 	fallback := []map[string]any{{"Type": "Video", "Index": 0, "IsDefault": true, "IsExternal": false}}
 	streams := parseProbeStreams(f)
 	if len(streams) == 0 {
 		return fallback
 	}
 	out := []map[string]any{}
+	subOccurrence := map[int]int{}
 	for _, st := range streams {
 		typ := ""
 		switch st.CodecType {
@@ -932,6 +1029,11 @@ func mediaStreamsFromProbe(f library.ItemFile) []map[string]any {
 		case "audio":
 			typ = "Audio"
 		case "subtitle":
+			occ := subOccurrence[st.Index]
+			subOccurrence[st.Index]++
+			if hiddenEmbedded[st.Index][occ] {
+				continue // same-source duplicate (batch-5 follow-up)
+			}
 			typ = "Subtitle"
 		default:
 			continue
@@ -1072,23 +1174,10 @@ func streamDisplayTitle(st probeStream, lang string) string {
 	return strings.Join(parts, " - ")
 }
 
-// externalSubtitleBase is the MediaStreams Index of the first external
-// subtitle: one past the highest container stream index (fallback video
-// stream occupies 0, so unprobed files start at 1). The subtitle
-// endpoint decodes with the same base, keeping PlaybackInfo and the
-// fetch URL consistent whether or not ffprobe data exists.
+// externalSubtitleBase delegates to library.ExternalSubtitleBase
+// (single source for presentation, dedup and the subtitle endpoint).
 func externalSubtitleBase(f library.ItemFile) int {
-	streams := parseProbeStreams(f)
-	if len(streams) == 0 {
-		return 1
-	}
-	maxIdx := -1
-	for _, st := range streams {
-		if st.Index > maxIdx {
-			maxIdx = st.Index
-		}
-	}
-	return maxIdx + 1
+	return library.ExternalSubtitleBase(f)
 }
 
 // mediaStreamsFromProbe builds Emby MediaStreams from stored ffprobe JSON;
@@ -1137,8 +1226,14 @@ func externalSubtitleDisplayTitle(sub library.Subtitle) string {
 	} else {
 		display = "(" + display + ")"
 	}
+	if sub.Title != "" {
+		display += " · " + sub.Title
+	}
 	if sub.IsForced {
 		display += " Forced"
+	}
+	if sub.IsHearingImpaired {
+		display += " SDH"
 	}
 	return display
 }
@@ -1171,9 +1266,15 @@ func (s *server) embyMediaSources(detail *library.ItemDetail, user *auth.User, t
 		// Path only ever carries the file name; the strm target URL and
 		// server directory prefixes never leave in PlaybackInfo/detail.
 		path = filepath.Base(f.Path)
-		streams := mediaStreamsFromProbe(f)
-		idx := externalSubtitleBase(f)
-		for _, sub := range library.SubtitlesForFile(f.Path) {
+		// Duplicate subtitles (batch 5b): hidden tracks are omitted
+		// from presentation, but kept tracks retain the index they
+		// had in the full sidecar list — indexes are never
+		// renumbered, so DeliveryUrls stay stable.
+		dedup := library.DedupSubtitles(f)
+		streams := mediaStreamsFromProbe(f, dedup.HiddenEmbeddedOccurrences())
+		for _, kept := range dedup.External {
+			sub := kept.Subtitle
+			idx := kept.Index
 			display := externalSubtitleDisplayTitle(sub)
 			m := map[string]any{
 				"Type":                   "Subtitle",
@@ -1181,13 +1282,13 @@ func (s *server) embyMediaSources(detail *library.ItemDetail, user *auth.User, t
 				"Codec":                  sub.Format,
 				"Language":               sub.Language,
 				"IsExternal":             true,
-				"IsDefault":              sub.IsDefault,
+				"IsDefault":              kept.EffectiveDefault,
 				"IsForced":               sub.IsForced,
 				"DisplayTitle":           display,
 				"DeliveryMethod":         "External",
 				"DeliveryFormat":         sub.Format,
 				"IsExternalUrl":          false,
-				"IsHearingImpaired":      false,
+				"IsHearingImpaired":      sub.IsHearingImpaired,
 				"IsChunkedResponse":      false,
 				"IsInterlaced":           false,
 				"IsTextSubtitleStream":   true,
@@ -1197,8 +1298,10 @@ func (s *server) embyMediaSources(detail *library.ItemDetail, user *auth.User, t
 					strconv.FormatInt(f.ID, 10) + "/Subtitles/" + strconv.Itoa(idx) +
 					"/0/Stream." + sub.Format + "?api_key=" + url.QueryEscape(token),
 			}
+			if sub.Title != "" {
+				m["Title"] = sub.Title
+			}
 			streams = append(streams, m)
-			idx++
 		}
 		src := map[string]any{
 			"Id":                         strconv.FormatInt(f.ID, 10),
@@ -1482,6 +1585,11 @@ func (s *server) embySubtitle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Decode against the FULL sidecar list, not the deduped
+	// presentation (batch 5b): indexes were assigned before hiding,
+	// so a kept track's DeliveryUrl serves the same file whether or
+	// not a duplicate exists, and a previously issued URL for a
+	// now-hidden duplicate still works.
 	subs := library.SubtitlesForFile(file.Path)
 	pos := idx - externalSubtitleBase(*file)
 	if pos < 0 || pos >= len(subs) {
@@ -1657,7 +1765,20 @@ func (s *server) embyMarkFavorite(w http.ResponseWriter, r *http.Request, fav bo
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "login required"})
 		return
 	}
-	if !s.requireVisibleItem(w, user, itemID) {
+	if _, err := s.deps.Library.ItemLibraryID(itemID); err != nil || !s.canSeeItem(user, itemID) {
+		// Not a visible item: maybe a Person (clients favorite people
+		// through the same endpoint). Person favorites survive merges.
+		visible, restricted := visibleFor(user)
+		if p, err := s.deps.Library.GetPerson(itemID); err == nil && !p.Hidden &&
+			s.deps.Library.PersonVisible(itemID, visible, restricted) {
+			if err := s.deps.Library.SetPersonFavorite(user.ID, itemID, fav); err != nil {
+				writeErr(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
 		return
 	}
 	if _, err := s.deps.Library.SetUserData(user.ID, itemID, nil, &fav, nil); err != nil {

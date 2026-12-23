@@ -231,6 +231,7 @@ type TVDetails struct {
 	Credits      Credits `json:"credits"`
 	ExternalIDs  struct {
 		ImdbID string `json:"imdb_id"`
+		TvdbID int    `json:"tvdb_id"`
 	} `json:"external_ids"`
 }
 
@@ -239,6 +240,54 @@ func (c *Client) TVDetails(id int) (*TVDetails, error) {
 	var out TVDetails
 	p := url.Values{"append_to_response": {"credits,external_ids"}}
 	if err := c.get(fmt.Sprintf("/tv/%d", id), p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExternalIDs is a TMDB external_ids block (person or title). Only
+// non-empty fields become provider ids.
+type ExternalIDs struct {
+	ImdbID      string `json:"imdb_id"`
+	WikidataID  string `json:"wikidata_id"`
+	FacebookID  string `json:"facebook_id"`
+	InstagramID string `json:"instagram_id"`
+	TwitterID   string `json:"twitter_id"`
+}
+
+// ProviderIDs converts the block to lowercase provider keys.
+func (e ExternalIDs) ProviderIDs() map[string]string {
+	out := map[string]string{}
+	for k, v := range map[string]string{
+		"imdb": e.ImdbID, "wikidata": e.WikidataID, "facebook": e.FacebookID,
+		"instagram": e.InstagramID, "twitter": e.TwitterID,
+	} {
+		if strings.TrimSpace(v) != "" {
+			out[k] = strings.TrimSpace(v)
+		}
+	}
+	return out
+}
+
+// PersonDetails is /person/{id} with external ids appended. Credits
+// entries only carry the TMDB id and profile path; the IMDb id (and
+// other external ids) live here.
+type PersonDetails struct {
+	ID           int         `json:"id"`
+	Name         string      `json:"name"`
+	ImdbID       string      `json:"imdb_id"`
+	ProfilePath  string      `json:"profile_path"`
+	Birthday     string      `json:"birthday"`
+	Deathday     string      `json:"deathday"`
+	PlaceOfBirth string      `json:"place_of_birth"`
+	ExternalIDs  ExternalIDs `json:"external_ids"`
+}
+
+// PersonDetails fetches one person with external ids.
+func (c *Client) PersonDetails(id int) (*PersonDetails, error) {
+	var out PersonDetails
+	p := url.Values{"append_to_response": {"external_ids"}}
+	if err := c.get(fmt.Sprintf("/person/%d", id), p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

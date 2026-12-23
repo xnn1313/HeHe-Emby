@@ -137,6 +137,17 @@ func (s *server) mergePeople(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "merged"})
 }
 
+// dedupePeople merges every group of people sharing an external id
+// (batch 5a) and reports how many rows were merged away.
+func (s *server) dedupePeople(w http.ResponseWriter, r *http.Request) {
+	merged, err := s.deps.Library.DedupePeople()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "deduped", "merged": merged})
+}
+
 func (s *server) hidePerson(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
@@ -222,15 +233,34 @@ func (s *server) itemSubtitles(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []map[string]any{}
 	for _, f := range detail.Files {
-		for _, sub := range library.SubtitlesForFile(f.Path) {
+		// Annotate duplicates hidden from MediaStreams (batch 5b) so
+		// the admin can see why a sidecar does not appear in clients.
+		dedup := library.DedupSubtitles(f)
+		hiddenByIndex := map[int]library.HiddenSubtitle{}
+		for _, h := range dedup.Hidden {
+			if h.External {
+				hiddenByIndex[h.Index] = h
+			}
+		}
+		base := library.ExternalSubtitleBase(f)
+		for i, sub := range library.SubtitlesForFile(f.Path) {
 			subPath := sub.Path
 			if u := currentUser(r); u == nil || !u.IsAdmin {
 				subPath = filepath.Base(sub.Path)
 			}
-			out = append(out, map[string]any{
+			idx := base + i
+			entry := map[string]any{
 				"file_id": f.ID, "path": subPath, "name": filepath.Base(sub.Path),
-				"language": sub.Language, "format": sub.Format,
-			})
+				"language": sub.Language, "format": sub.Format, "index": idx,
+				"title": sub.Title, "is_default": sub.IsDefault,
+				"is_forced": sub.IsForced, "is_hearing_impaired": sub.IsHearingImpaired,
+				"hidden_duplicate": false,
+			}
+			if h, ok := hiddenByIndex[idx]; ok {
+				entry["hidden_duplicate"] = true
+				entry["duplicate_of_index"] = h.KeptIndex
+			}
+			out = append(out, entry)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"subtitles": out})

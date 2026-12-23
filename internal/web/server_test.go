@@ -27,6 +27,13 @@ import (
 )
 
 func testHandler(t *testing.T) (http.Handler, string) {
+	h, code, _ := testHandlerWithLibrary(t)
+	return h, code
+}
+
+// testHandlerWithLibrary also returns the library service so tests
+// can seed state that has no admin API (e.g. scrape candidates).
+func testHandlerWithLibrary(t *testing.T) (http.Handler, string, *library.Service) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))
@@ -68,7 +75,7 @@ func testHandler(t *testing.T) (http.Handler, string) {
 		DBKind:  func() string { return "sqlite" },
 		Limiter: ratelimit.New(), Unhandled: unhandled.New(), StartedAt: time.Now(),
 	})
-	return h, code
+	return h, code, libSvc
 }
 
 var ipCounter int

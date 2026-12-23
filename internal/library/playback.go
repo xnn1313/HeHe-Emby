@@ -11,11 +11,15 @@ import (
 
 // Subtitle is one external subtitle file beside a media file.
 type Subtitle struct {
-	Path      string `json:"path"`
-	Language  string `json:"language,omitempty"`
-	Format    string `json:"format"` // srt | ass | ssa | vtt | sub
-	IsForced  bool   `json:"is_forced,omitempty"`
-	IsDefault bool   `json:"is_default,omitempty"`
+	Path     string `json:"path"`
+	Language string `json:"language,omitempty"`
+	Format   string `json:"format"` // srt | ass | ssa | vtt | sub
+	// Title carries extra filename tokens after the language
+	// (Film.chi.双语.srt -> "双语"); used by duplicate detection.
+	Title             string `json:"title,omitempty"`
+	IsForced          bool   `json:"is_forced,omitempty"`
+	IsDefault         bool   `json:"is_default,omitempty"`
+	IsHearingImpaired bool   `json:"is_hearing_impaired,omitempty"`
 }
 
 var subtitleExts = map[string]bool{".srt": true, ".ass": true, ".ssa": true, ".vtt": true, ".sub": true}
@@ -42,20 +46,29 @@ func SubtitlesForFile(filePath string) []Subtitle {
 		if name == base {
 			out = append(out, Subtitle{Path: filepath.Join(dir, e.Name()), Format: ext[1:]})
 		} else if strings.HasPrefix(name, base+".") {
-			// Suffix tokens: <lang>[.forced][.default] in any order.
+			// Suffix tokens: <lang>[.forced][.default][.sdh][.<title>...]
+			// in any order. The first unrecognized token is the
+			// language; later ones form the title (Film.chi.双语.srt).
+			// "hi" is NOT an SDH marker here: it is Hindi's code.
 			sub := Subtitle{Path: filepath.Join(dir, e.Name()), Format: ext[1:]}
+			var titleParts []string
 			for _, tok := range strings.Split(strings.TrimPrefix(name, base+"."), ".") {
 				switch strings.ToLower(tok) {
 				case "forced":
 					sub.IsForced = true
 				case "default":
 					sub.IsDefault = true
+				case "sdh", "cc":
+					sub.IsHearingImpaired = true
 				default:
 					if sub.Language == "" {
 						sub.Language = NormalizeLanguage(tok)
+					} else if tok != "" {
+						titleParts = append(titleParts, tok)
 					}
 				}
 			}
+			sub.Title = strings.Join(titleParts, " ")
 			out = append(out, sub)
 		}
 	}

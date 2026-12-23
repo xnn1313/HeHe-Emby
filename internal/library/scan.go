@@ -710,6 +710,41 @@ func applyNFO(it *Item, nfo *NFO) {
 	if nfo.Premiered != "" {
 		it.PremiereDate = nfo.Premiered
 	}
+	// Unknown-provider uniqueids ride along; upsert merges them with
+	// whatever the stored row already knows (never empty-overwrite).
+	if len(nfo.ProviderIDs) > 0 {
+		it.ProviderIDs = mergeIDSets(nfo.ProviderIDs, it.ProviderIDs)
+	}
+}
+
+// mergedItemProviderIDsJSON unions incoming external ids with the
+// stored set for an upsert: refresh never empty-overwrites, and a
+// source that only knows TMDB keeps the stored IMDb/unknown ids.
+// Incoming wins on conflict only from NFO (field priority); otherwise
+// stored values win. Resolved hot columns always sync into the JSON.
+func mergedItemProviderIDsJSON(it *Item, exRaw, tmdb, imdb string) string {
+	existing := parseProviderIDs(exRaw, "", "")
+	var merged map[string]string
+	if it.FromNFO {
+		merged = mergeIDSets(it.ProviderIDs, existing)
+	} else {
+		merged = mergeIDSets(existing, it.ProviderIDs)
+	}
+	if merged == nil {
+		merged = map[string]string{}
+	}
+	if tmdb != "" {
+		merged["tmdb"] = tmdb
+	}
+	if imdb != "" {
+		merged["imdb"] = imdb
+	}
+	if it.DoubanID != "" {
+		merged["douban"] = it.DoubanID
+	} else if v := existing["douban"]; v != "" {
+		merged["douban"] = v
+	}
+	return providerIDsJSON(merged)
 }
 
 // upsertItem inserts or updates an item keyed by (library_id, path, type).
@@ -721,11 +756,11 @@ func (s *Service) upsertItem(exec executor, it *Item) (int64, error) {
 	var id int64
 	var exLocked int
 	var exScraped int64
-	var exName, exOverview, exTmdb, exImdb, exPremiere string
+	var exName, exOverview, exTmdb, exImdb, exPremiere, exProviderIDs string
 	var exYear int
-	err := exec.QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date, year
+	err := exec.QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date, year, provider_ids
 		FROM items WHERE library_id = ? AND path = ? AND type = ?`,
-		it.LibraryID, it.Path, it.Type).Scan(&id, &exLocked, &exScraped, &exName, &exOverview, &exTmdb, &exImdb, &exPremiere, &exYear)
+		it.LibraryID, it.Path, it.Type).Scan(&id, &exLocked, &exScraped, &exName, &exOverview, &exTmdb, &exImdb, &exPremiere, &exYear, &exProviderIDs)
 	if err != nil && err != sql.ErrNoRows {
 		return 0, err
 	}
@@ -776,18 +811,19 @@ func (s *Service) upsertItem(exec executor, it *Item) (int64, error) {
 		}
 		_, err = exec.Exec(`UPDATE items SET parent_id = ?, series_id = ?, name = ?, sort_name = ?, year = ?,
 			overview = ?, tmdb_id = ?, imdb_id = ?, season_number = ?, episode_number = ?, premiere_date = ?,
-			original_name = CASE WHEN ? <> '' THEN ? ELSE original_name END, updated_at = ?
+			original_name = CASE WHEN ? <> '' THEN ? ELSE original_name END, provider_ids = ?, updated_at = ?
 			WHERE id = ?`,
 			nullID(it.ParentID), nullID(it.SeriesID), name, SortName(name), year,
 			overview, tmdb, imdb, it.SeasonNumber, it.EpisodeNumber, premiere,
-			it.OriginalName, it.OriginalName, now, id)
+			it.OriginalName, it.OriginalName, mergedItemProviderIDsJSON(it, exProviderIDs, tmdb, imdb), now, id)
 		return id, err
 	}
 	id, err = exec.Insert(`INSERT INTO items(library_id, parent_id, series_id, type, name, sort_name, year, overview,
-		tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, created_at, updated_at, original_name)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, created_at, updated_at, original_name, provider_ids)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.LibraryID, nullID(it.ParentID), nullID(it.SeriesID), it.Type, it.Name, it.SortName, it.Year, it.Overview,
-		it.TmdbID, it.ImdbID, it.SeasonNumber, it.EpisodeNumber, it.PremiereDate, it.Path, now, now, it.OriginalName)
+		it.TmdbID, it.ImdbID, it.SeasonNumber, it.EpisodeNumber, it.PremiereDate, it.Path, now, now, it.OriginalName,
+		mergedItemProviderIDsJSON(it, "{}", it.TmdbID, it.ImdbID))
 	if err != nil {
 		return 0, err
 	}
@@ -800,10 +836,10 @@ func (s *Service) upsertEpisode(exec executor, ep *Item) (int64, error) {
 	var id int64
 	var exLocked int
 	var exScraped int64
-	var exName, exOverview, exTmdb, exImdb, exPremiere string
-	err := exec.QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date
+	var exName, exOverview, exTmdb, exImdb, exPremiere, exProviderIDs string
+	err := exec.QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date, provider_ids
 		FROM items WHERE series_id = ? AND type = 'episode' AND season_number = ? AND episode_number = ?`,
-		ep.SeriesID, ep.SeasonNumber, ep.EpisodeNumber).Scan(&id, &exLocked, &exScraped, &exName, &exOverview, &exTmdb, &exImdb, &exPremiere)
+		ep.SeriesID, ep.SeasonNumber, ep.EpisodeNumber).Scan(&id, &exLocked, &exScraped, &exName, &exOverview, &exTmdb, &exImdb, &exPremiere, &exProviderIDs)
 	if err != nil && err != sql.ErrNoRows {
 		return 0, err
 	}
@@ -845,9 +881,9 @@ func (s *Service) upsertEpisode(exec executor, ep *Item) (int64, error) {
 			premiere = exPremiere
 		}
 		_, err = exec.Exec(`UPDATE items SET parent_id = ?, name = ?, sort_name = ?, overview = ?,
-			tmdb_id = ?, imdb_id = ?, premiere_date = ?, path = ?, updated_at = ? WHERE id = ?`,
+			tmdb_id = ?, imdb_id = ?, premiere_date = ?, path = ?, provider_ids = ?, updated_at = ? WHERE id = ?`,
 			ep.ParentID, name, SortName(name), overview, tmdb, imdb, premiere, ep.Path,
-			time.Now().Unix(), id)
+			mergedItemProviderIDsJSON(ep, exProviderIDs, tmdb, imdb), time.Now().Unix(), id)
 		return id, err
 	}
 	return s.upsertItem(exec, ep)
@@ -967,7 +1003,10 @@ func readMediainfo(videoPath string) (string, int64) {
 	if err != nil {
 		return "", 0
 	}
-	return string(data), extractBitrate(data)
+	// Embedded-only: strip any external sidecars mixed into the
+	// sibling mediainfo before it is stored (batch-5 follow-up).
+	clean, _ := SanitizeMediainfoJSON(string(data))
+	return clean, extractBitrate(data)
 }
 
 func extractBitrate(data []byte) int64 {
@@ -1041,11 +1080,9 @@ func (s *Service) replacePeopleTags(exec executor, itemID int64, nfo *NFO) error
 		return err
 	}
 	for i, a := range nfo.Actors {
-		var pid int64
-		err := exec.QueryRow(`SELECT id FROM people WHERE name = ?`, a.Name).Scan(&pid)
-		if err == sql.ErrNoRows {
-			pid, err = exec.Insert(`INSERT INTO people(name) VALUES (?)`, a.Name)
-		}
+		// External ids from the NFO actor entry drive identity:
+		// same-name homonyms stay apart, renamed duplicates merge.
+		pid, err := s.upsertPersonExec(exec, a.Name, a.ProviderIDs)
 		if err != nil {
 			return err
 		}

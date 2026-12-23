@@ -40,8 +40,12 @@ type Item struct {
 	DoubanRating  float64 `json:"douban_rating,omitempty"`
 	MDBListRating float64 `json:"mdblist_rating,omitempty"`
 	DoubanID      string  `json:"douban_id,omitempty"`
-	ScrapedAt     int64   `json:"scraped_at,omitempty"`
-	Locked        bool    `json:"locked,omitempty"`
+	// ProviderIDs holds every external id (lowercase keys: tmdb, imdb,
+	// tvdb, douban, unknown NFO providers...); TmdbID/ImdbID/DoubanID
+	// mirror the hot providers from their synced columns.
+	ProviderIDs map[string]string `json:"provider_ids,omitempty"`
+	ScrapedAt   int64             `json:"scraped_at,omitempty"`
+	Locked      bool              `json:"locked,omitempty"`
 	// Scrape retry/review state (batch 4c): persisted exponential
 	// backoff for unmatched items plus the best low-confidence
 	// candidate awaiting manual identification.
@@ -78,16 +82,26 @@ type ItemImage struct {
 	Path   string `json:"-"`
 }
 
-// Person is an actor/director etc.
+// Person is an actor/director etc. External identity lives in
+// ProviderIDs (lowercase provider keys: tmdb, imdb, tvdb, douban,
+// wikidata, ...); TmdbID/ImdbID mirror the two hot providers from
+// their synced columns.
 type Person struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Role      string `json:"role,omitempty"`
-	Character string `json:"character,omitempty"`
-	TmdbID    string `json:"tmdb_id,omitempty"`
-	ImagePath string `json:"-"`
-	HasImage  bool   `json:"has_image,omitempty"`
-	Hidden    bool   `json:"hidden,omitempty"`
+	ID          int64             `json:"id"`
+	Name        string            `json:"name"`
+	Role        string            `json:"role,omitempty"`
+	Character   string            `json:"character,omitempty"`
+	TmdbID      string            `json:"tmdb_id,omitempty"`
+	ImdbID      string            `json:"imdb_id,omitempty"`
+	ProviderIDs map[string]string `json:"provider_ids,omitempty"`
+	// Birth/death/place (TMDB person detail); DTO maps them to
+	// PremiereDate / EndDate / ProductionLocations (Emby Person form).
+	Birthday     string `json:"birthday,omitempty"`
+	Deathday     string `json:"deathday,omitempty"`
+	PlaceOfBirth string `json:"place_of_birth,omitempty"`
+	ImagePath    string `json:"-"`
+	HasImage     bool   `json:"has_image,omitempty"`
+	Hidden       bool   `json:"hidden,omitempty"`
 }
 
 // Tag is a genre/studio/tag label.
@@ -165,15 +179,22 @@ type ListQuery struct {
 	PersonIDs    []int64
 	GenreNames   []string
 	PersonNames  []string
-	IsPlayed     *bool
-	IsFavorite   *bool
-	IsResumable  bool   // has position, not played
-	Sort         string // name | year | created | rating | premiere | random | dateplayed
-	SortDesc     *bool  // nil keeps the sort key's historical default direction
-	Limit        int
-	Offset       int
-	UserID       int64
-	Merge        bool // cross-library merge by TMDB id
+	// PersonProviderIDs filters to items linked to a person carrying
+	// all of these external ids (lowercase provider keys).
+	PersonProviderIDs map[string]string
+	// AnyProviderIDs is Emby AnyProviderIdEquals: the item matches
+	// when ANY of these provider.id pairs equals one of its own
+	// external ids (OR semantics, unlike PersonProviderIDs' AND).
+	AnyProviderIDs []ProviderIDRef
+	IsPlayed       *bool
+	IsFavorite     *bool
+	IsResumable    bool   // has position, not played
+	Sort           string // name | year | created | rating | premiere | random | dateplayed
+	SortDesc       *bool  // nil keeps the sort key's historical default direction
+	Limit          int
+	Offset         int
+	UserID         int64
+	Merge          bool // cross-library merge by TMDB id
 	// Library permission restriction (batch 3): when RestrictLibraries
 	// is true only VisibleLibraryIDs are returned (empty = none).
 	RestrictLibraries bool

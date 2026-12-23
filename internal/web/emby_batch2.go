@@ -49,6 +49,94 @@ func parseIDList(v string) []int64 {
 	return out
 }
 
+// embyProviderIds renders a person's external ids with Emby provider
+// casing (Tmdb/Imdb/Tvdb/Douban/...). Returns nil when the person has
+// no external ids, so DTOs omit ProviderIds entirely.
+func embyProviderIds(p library.Person) map[string]string {
+	ids := library.NormalizeProviderIDs(p.ProviderIDs)
+	if ids == nil {
+		ids = map[string]string{}
+	}
+	if p.TmdbID != "" {
+		ids["tmdb"] = p.TmdbID
+	}
+	if p.ImdbID != "" {
+		ids["imdb"] = strings.ToLower(p.ImdbID)
+	}
+	return embyProviderIdsMap(ids)
+}
+
+// embyProviderIdsMap renders an external-id set with Emby provider
+// casing (Tmdb/Imdb/Tvdb/Douban/...), string values, IMDb nm/tt
+// prefix preserved (lowercase). Nil when empty so DTOs omit the key.
+func embyProviderIdsMap(ids map[string]string) map[string]string {
+	ids = library.NormalizeProviderIDs(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	casing := map[string]string{
+		"tmdb": "Tmdb", "imdb": "Imdb", "tvdb": "Tvdb", "douban": "Douban",
+		"wikidata": "Wikidata", "facebook": "Facebook",
+		"instagram": "Instagram", "twitter": "Twitter",
+	}
+	out := make(map[string]string, len(ids))
+	for k, v := range ids {
+		name, ok := casing[k]
+		if !ok {
+			name = strings.ToUpper(k[:1]) + k[1:]
+		}
+		out[name] = v
+	}
+	return out
+}
+
+// parseAnyProviderIDEquals reads Emby's AnyProviderIdEquals
+// (imdb.nm0000206,tmdb.123; comma multi-value, any match wins).
+func parseAnyProviderIDEquals(q url.Values) []library.ProviderIDRef {
+	return library.ParseAnyProviderIDEquals(getParam(q, "AnyProviderIdEquals"))
+}
+
+// parseProviderIDsParam parses an external-id filter in any of the
+// accepted spellings (batch 5a; Emby has no standard Persons
+// external-id parameter, so all of these are supported and ANDed):
+//   - dedicated params: TmdbId=11, ImdbId=nm0000206 (prefix selects
+//     which params are read: "" for Persons, "Person" for Items)
+//   - ProviderIds=Tmdb:11,Imdb:nm0000206 (comma/semicolon separated
+//     key:value or key=value pairs; "PersonProviderIds" on Items)
+//   - ProviderIds={"Tmdb":"11"} (JSON object)
+func parseProviderIDsParam(q url.Values, prefix string) map[string]string {
+	out := map[string]string{}
+	if v := getParam(q, prefix+"TmdbId"); v != "" {
+		out["tmdb"] = v
+	}
+	if v := getParam(q, prefix+"ImdbId"); v != "" {
+		out["imdb"] = v
+	}
+	raw := strings.TrimSpace(getParam(q, prefix+"ProviderIds"))
+	if raw == "" {
+		raw = strings.TrimSpace(getParam(q, prefix+"ProviderId"))
+	}
+	if strings.HasPrefix(raw, "{") {
+		var m map[string]string
+		if err := json.Unmarshal([]byte(raw), &m); err == nil {
+			for k, v := range m {
+				out[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+			}
+		}
+	} else if raw != "" {
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' }) {
+			kv := strings.SplitN(part, ":", 2)
+			if len(kv) != 2 {
+				kv = strings.SplitN(part, "=", 2)
+			}
+			if len(kv) == 2 {
+				out[strings.ToLower(strings.TrimSpace(kv[0]))] = strings.TrimSpace(kv[1])
+			}
+		}
+	}
+	return library.NormalizeProviderIDs(out)
+}
+
 func parseIntList(v string) []int {
 	var out []int
 	for _, part := range strings.Split(v, ",") {
@@ -166,6 +254,8 @@ func parseItemsQuery(r *http.Request, userID int64) library.ListQuery {
 				lq.Types = append(lq.Types, "season")
 			case "episode":
 				lq.Types = append(lq.Types, "episode")
+			case "person":
+				lq.Types = append(lq.Types, "person")
 			}
 		}
 		if len(lq.Types) == 0 {
@@ -227,6 +317,10 @@ func parseItemsQuery(r *http.Request, userID int64) library.ListQuery {
 	if len(lq.PersonNames) == 0 {
 		lq.PersonNames = parseNameList(getParam(q, "Persons"))
 	}
+	// Items linked to a person by external id:
+	// ?PersonTmdbId=11 / ?PersonImdbId=nm... / ?PersonProviderIds=Tmdb:11
+	lq.PersonProviderIDs = parseProviderIDsParam(q, "Person")
+	lq.AnyProviderIDs = parseAnyProviderIDEquals(q)
 	if studio := getParam(q, "Studios"); studio != "" {
 		lq.Studio = parseNameList(studio)[0]
 	}
@@ -334,23 +428,37 @@ func (s *server) embySearchHints(w http.ResponseWriter, r *http.Request) {
 				hints = append(hints, hint)
 			}
 		}
-		// People hints unless item types were restricted away from Person.
+		// People hints unless IncludeItemTypes restricted them away.
 		visible, restricted := visibleFor(currentUser(r))
-		if people, _, err := s.deps.Library.PeopleListVisible(0, term, limit, 0, visible, restricted); err == nil {
-			for _, p := range people {
-				hint := map[string]any{
-					"Id":       strconv.FormatInt(p.ID, 10),
-					"ItemId":   strconv.FormatInt(p.ID, 10),
-					"ServerId": embyServerID,
-					"Name":     p.Name,
-					"Type":     "Person",
+		wantPeople := true
+		if types := getParam(q, "IncludeItemTypes"); types != "" {
+			wantPeople = false
+			for _, t := range strings.Split(types, ",") {
+				if strings.EqualFold(strings.TrimSpace(t), "Person") {
+					wantPeople = true
 				}
-				if p.HasImage {
-					if info, err := os.Stat(p.ImagePath); err == nil {
-						hint["PrimaryImageTag"] = strconv.FormatInt(info.ModTime().Unix(), 10)
+			}
+		}
+		if wantPeople {
+			if people, _, err := s.deps.Library.PeopleListVisible(0, term, limit, 0, visible, restricted); err == nil {
+				for _, p := range people {
+					hint := map[string]any{
+						"Id":       strconv.FormatInt(p.ID, 10),
+						"ItemId":   strconv.FormatInt(p.ID, 10),
+						"ServerId": embyServerID,
+						"Name":     p.Name,
+						"Type":     "Person",
 					}
+					if p.HasImage {
+						if info, err := os.Stat(p.ImagePath); err == nil {
+							hint["PrimaryImageTag"] = strconv.FormatInt(info.ModTime().Unix(), 10)
+						}
+					}
+					if ids := embyProviderIds(p); ids != nil {
+						hint["ProviderIds"] = ids
+					}
+					hints = append(hints, hint)
 				}
-				hints = append(hints, hint)
 			}
 		}
 	}
@@ -517,19 +625,30 @@ func (s *server) embyPersons(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"Items": []map[string]any{}, "TotalRecordCount": 0, "StartIndex": offset})
 		return
 	}
-	people, total, err := s.deps.Library.PeopleListVisible(libID, getParam(q, "SearchTerm"), limit, offset, visible, restricted)
+	// External-id filters: ?TmdbId= / ?ImdbId= / ?ProviderIds=Tmdb:11
+	// (AND) and Emby ?AnyProviderIdEquals=imdb.nm...,tmdb.123 (OR).
+	people, total, err := s.deps.Library.PeopleListFilteredVisible(libID, getParam(q, "SearchTerm"),
+		parseProviderIDsParam(q, ""), parseAnyProviderIDEquals(q), limit, offset, visible, restricted)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	var userID int64
+	if u := currentUser(r); u != nil {
+		userID = u.ID
+	}
 	items := []map[string]any{}
 	for _, p := range people {
-		items = append(items, personDTO(p))
+		items = append(items, s.personDTO(p, userID))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": total, "StartIndex": offset})
 }
 
-func personDTO(p library.Person) map[string]any {
+// personDTO renders a Person BaseItemDto: PremiereDate=birthday,
+// EndDate=deathday, ProductionLocations=[place of birth] (Emby form),
+// ProviderIds with Emby casing, favorite in UserData.
+func (s *server) personDTO(p library.Person, userID int64) map[string]any {
+	ud := &library.UserData{Favorite: s.deps.Library.PersonFavorite(userID, p.ID)}
 	dto := map[string]any{
 		"Id":                strconv.FormatInt(p.ID, 10),
 		"Name":              p.Name,
@@ -538,10 +657,19 @@ func personDTO(p library.Person) map[string]any {
 		"IsFolder":          false,
 		"ImageTags":         map[string]string{},
 		"BackdropImageTags": []string{},
-		"UserData":          embyUserDataDTO(nil),
+		"UserData":          embyUserDataDTO(ud),
 	}
-	if p.TmdbID != "" {
-		dto["ProviderIds"] = map[string]string{"Tmdb": p.TmdbID}
+	if ids := embyProviderIds(p); ids != nil {
+		dto["ProviderIds"] = ids
+	}
+	if pd := embyPremiereDate(p.Birthday); pd != "" {
+		dto["PremiereDate"] = pd
+	}
+	if ed := embyPremiereDate(p.Deathday); ed != "" {
+		dto["EndDate"] = ed
+	}
+	if p.PlaceOfBirth != "" {
+		dto["ProductionLocations"] = []string{p.PlaceOfBirth}
 	}
 	if p.HasImage {
 		tag := "1"
@@ -563,7 +691,11 @@ func (s *server) embyPersonDetail(w http.ResponseWriter, r *http.Request) {
 		if perr == nil {
 			for _, p := range people {
 				if strings.EqualFold(p.Name, raw) {
-					writeJSON(w, http.StatusOK, personDTO(p))
+					var uid int64
+					if u := currentUser(r); u != nil {
+						uid = u.ID
+					}
+					writeJSON(w, http.StatusOK, s.personDTO(p, uid))
 					return
 				}
 			}
@@ -576,18 +708,16 @@ func (s *server) embyPersonDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
 		return
 	}
-	people, _, err := s.deps.Library.PeopleListVisible(0, "", 500, 0, visible, restricted)
-	if err != nil {
-		writeErr(w, err)
+	p, err := s.deps.Library.GetPerson(id)
+	if err != nil || p.Hidden {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
 		return
 	}
-	for _, p := range people {
-		if p.ID == id {
-			writeJSON(w, http.StatusOK, personDTO(p))
-			return
-		}
+	var uid int64
+	if u := currentUser(r); u != nil {
+		uid = u.ID
 	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
+	writeJSON(w, http.StatusOK, s.personDTO(*p, uid))
 }
 
 // embyUserDataWrite handles POST/DELETE /Users/{id}/Items/{itemId}/UserData.
@@ -785,6 +915,30 @@ func (s *server) embyFavoritePlayedList(favorite bool) http.HandlerFunc {
 		userID := scopedUserID(r, r.PathValue("id"))
 		lq := parseItemsQuery(r, userID)
 		restrictQuery(&lq, currentUser(r))
+		// IncludeItemTypes=Person on FavoriteItems: favorite people.
+		if favorite {
+			for _, t := range lq.Types {
+				if t == "person" {
+					visible, restricted := visibleFor(currentUser(r))
+					people, _, err := s.deps.Library.PeopleListFilteredVisible(
+						lq.LibraryID, lq.Search, nil, lq.AnyProviderIDs, 500, 0, visible, restricted)
+					if err != nil {
+						writeErr(w, err)
+						return
+					}
+					items := []map[string]any{}
+					for _, p := range people {
+						if s.deps.Library.PersonFavorite(userID, p.ID) {
+							items = append(items, s.personDTO(p, userID))
+						}
+					}
+					writeJSON(w, http.StatusOK, map[string]any{
+						"Items": items, "TotalRecordCount": len(items), "StartIndex": 0,
+					})
+					return
+				}
+			}
+		}
 		t := true
 		if favorite {
 			lq.IsFavorite = &t
