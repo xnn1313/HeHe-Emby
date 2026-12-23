@@ -17,11 +17,15 @@ import (
 
 // Manifest describes one backup archive.
 type Manifest struct {
-	Version         int    `json:"version"`
-	CreatedAt       int64  `json:"created_at"`
-	ServerVersion   string `json:"server_version"`
-	DBKind          string `json:"db_kind"` // sqlite | postgres
-	IncludeMetadata bool   `json:"include_metadata"`
+	Version         int              `json:"version"`
+	CreatedAt       int64            `json:"created_at"`
+	ServerVersion   string           `json:"server_version"`
+	DBKind          string           `json:"db_kind"` // sqlite | postgres
+	IncludeMetadata bool             `json:"include_metadata"`
+	Trigger         string           `json:"trigger,omitempty"` // manual | scheduled
+	Categories      []string         `json:"categories,omitempty"`
+	RowCounts       map[string]int64 `json:"row_counts,omitempty"`
+	Checksum        string           `json:"checksum,omitempty"` // sha256 of database.snapshot
 }
 
 // Info is one stored backup.
@@ -236,7 +240,7 @@ func ReadManifest(zipPath string) (*Manifest, error) {
 			if err := json.NewDecoder(rc).Decode(&m); err != nil {
 				return nil, err
 			}
-			if m.Version != 1 || (m.DBKind != "sqlite" && m.DBKind != "postgres") {
+			if (m.Version != 1 && m.Version != 2) || (m.DBKind != "sqlite" && m.DBKind != "postgres") {
 				return nil, fmt.Errorf("unsupported backup manifest")
 			}
 			return &m, nil
