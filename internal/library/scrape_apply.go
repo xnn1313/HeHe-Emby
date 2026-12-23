@@ -8,11 +8,18 @@ import (
 
 // ScrapedPerson is one cast/crew entry from a metadata source.
 type ScrapedPerson struct {
-	Name      string
-	TmdbID    string
-	Role      string // Actor | Director | Writer
-	Character string
-	ImagePath string // local downloaded profile image, may be empty
+	Name   string
+	TmdbID string
+	ImdbID string
+	// ProviderIDs carries every external id the source knows
+	// (lowercase keys); TmdbID/ImdbID are merged into it on apply.
+	ProviderIDs  map[string]string
+	Role         string // Actor | Director | Writer
+	Character    string
+	ImagePath    string // local downloaded profile image, may be empty
+	Birthday     string
+	Deathday     string
+	PlaceOfBirth string
 }
 
 // ScrapeData is metadata fetched from an online source (TMDB) for one item.
@@ -23,13 +30,17 @@ type ScrapeData struct {
 	PremiereDate string
 	TmdbID       string
 	ImdbID       string
-	Year         int
-	Rating       float64
-	Genres       []string
-	Studios      []string
-	People       []ScrapedPerson
-	Images       map[string]string // image type -> local file path
-	Force        bool              // replace existing images/tags/people
+	// ProviderIDs carries every external id the source knows
+	// (lowercase keys, incl. tvdb for series); merged with stored
+	// ids on apply, never empty-overwriting.
+	ProviderIDs map[string]string
+	Year        int
+	Rating      float64
+	Genres      []string
+	Studios     []string
+	People      []ScrapedPerson
+	Images      map[string]string // image type -> local file path
+	Force       bool              // replace existing images/tags/people
 }
 
 // ApplyScrape writes fetched metadata into an item.
@@ -55,6 +66,30 @@ func (s *Service) ApplyScrape(itemID int64, d ScrapeData) error {
 	add("premiere_date", d.PremiereDate, d.PremiereDate != "")
 	add("tmdb_id", d.TmdbID, d.TmdbID != "")
 	add("imdb_id", d.ImdbID, d.ImdbID != "")
+	// External-id merge: a refresh that only knows TMDB must keep the
+	// stored IMDb / tvdb / unknown ids (batch-5 follow-up).
+	{
+		var exTmdb, exImdb, exDouban, exRaw string
+		s.db().QueryRow(`SELECT tmdb_id, imdb_id, douban_id, provider_ids FROM items WHERE id = ?`, itemID).
+			Scan(&exTmdb, &exImdb, &exDouban, &exRaw)
+		incoming := mergeIDSets(map[string]string{"tmdb": d.TmdbID, "imdb": d.ImdbID}, d.ProviderIDs)
+		if d.TmdbID != "" {
+			incoming["tmdb"] = d.TmdbID
+		}
+		if d.ImdbID != "" {
+			incoming["imdb"] = d.ImdbID
+		}
+		merged := mergeIDSets(incoming, parseProviderIDs(exRaw, exTmdb, exImdb))
+		if merged == nil {
+			merged = map[string]string{}
+		}
+		if exDouban != "" {
+			if _, ok := merged["douban"]; !ok {
+				merged["douban"] = exDouban
+			}
+		}
+		add("provider_ids", providerIDsJSON(merged), len(merged) > 0)
+	}
 	add("year", d.Year, d.Year > 0)
 	add("rating", d.Rating, d.Rating > 0)
 	args = append(args, itemID)
@@ -75,13 +110,15 @@ func (s *Service) ApplyScrape(itemID int64, d ScrapeData) error {
 	if len(d.People) > 0 {
 		s.db().Exec(`DELETE FROM item_people WHERE item_id = ?`, itemID)
 		for i, p := range d.People {
-			pid, err := s.UpsertPerson(p.Name, p.TmdbID)
+			ids := mergeIDSets(map[string]string{"tmdb": p.TmdbID, "imdb": p.ImdbID}, p.ProviderIDs)
+			pid, err := s.UpsertPersonWithProviderIDs(p.Name, ids)
 			if err != nil {
 				continue
 			}
 			if p.ImagePath != "" {
 				s.db().Exec(`UPDATE people SET image_path = ? WHERE id = ? AND (image_path = '' OR ?)`, p.ImagePath, pid, boolInt(d.Force))
 			}
+			s.SetPersonBio(pid, p.Birthday, p.Deathday, p.PlaceOfBirth)
 			s.db().Exec(`INSERT INTO item_people(item_id, person_id, role, character_name, sort_order) VALUES (?, ?, ?, ?, ?)
 				ON CONFLICT DO NOTHING`, itemID, pid, p.Role, p.Character, i)
 		}
@@ -113,24 +150,8 @@ func (s *Service) linkTag(itemID int64, kind, name string) {
 	s.db().Exec(`INSERT INTO item_tags(item_id, tag_id) VALUES (?, ?) ON CONFLICT(item_id, tag_id) DO NOTHING`, itemID, tagID)
 }
 
-// UpsertPerson returns the person id, matching by TMDB id first, then name.
-func (s *Service) UpsertPerson(name, tmdbID string) (int64, error) {
-	if tmdbID != "" {
-		var id int64
-		if err := s.db().QueryRow(`SELECT id FROM people WHERE tmdb_id = ?`, tmdbID).Scan(&id); err == nil {
-			return id, nil
-		}
-	}
-	s.db().Exec(`INSERT INTO people(name, tmdb_id) VALUES (?, ?) ON CONFLICT(name) DO NOTHING`, name, tmdbID)
-	var id int64
-	if err := s.db().QueryRow(`SELECT id FROM people WHERE name = ?`, name).Scan(&id); err != nil {
-		return 0, err
-	}
-	if tmdbID != "" {
-		s.db().Exec(`UPDATE people SET tmdb_id = ? WHERE id = ? AND tmdb_id = ''`, tmdbID, id)
-	}
-	return id, nil
-}
+// UpsertPerson / UpsertPersonWithProviderIDs live in
+// person_provider_ids.go (external-id identity, dedupe merge).
 
 // PersonImagePath returns the local profile image path for a person.
 func (s *Service) PersonImagePath(personID int64) (string, error) {
@@ -288,8 +309,12 @@ func (s *Service) FilesNeedingProbe(libraryID int64) ([]ItemFile, error) {
 	return out, rows.Err()
 }
 
-// SetFileMediainfo stores probed media info for a file.
+// SetFileMediainfo stores probed media info for a file. The payload
+// is sanitized to embedded streams only (external sidecars mixed in
+// by SyncMediaInfo/ffprobe wrappers are stripped), so re-applying
+// the same payload is idempotent and never grows the track list.
 func (s *Service) SetFileMediainfo(fileID int64, mediainfoJSON string, bitrate int64) error {
-	_, err := s.db().Exec(`UPDATE item_files SET mediainfo_json = ?, bitrate = ? WHERE id = ?`, mediainfoJSON, bitrate, fileID)
+	clean, _ := SanitizeMediainfoJSON(mediainfoJSON)
+	_, err := s.db().Exec(`UPDATE item_files SET mediainfo_json = ?, bitrate = ? WHERE id = ?`, clean, bitrate, fileID)
 	return err
 }

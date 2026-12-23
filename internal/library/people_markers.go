@@ -9,7 +9,7 @@ import (
 
 // ListPeople returns all people with hidden flags.
 func (s *Service) ListPeople() ([]Person, error) {
-	rows, err := s.db().Query(`SELECT id, name, tmdb_id, image_path, hidden FROM people ORDER BY name`)
+	rows, err := s.db().Query(`SELECT id, name, tmdb_id, imdb_id, provider_ids, image_path, hidden, birthday, deathday, place_of_birth FROM people ORDER BY name, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -17,10 +17,12 @@ func (s *Service) ListPeople() ([]Person, error) {
 	out := []Person{}
 	for rows.Next() {
 		var p Person
+		var raw string
 		var hidden int
-		if err := rows.Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImagePath, &hidden); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &hidden, &p.Birthday, &p.Deathday, &p.PlaceOfBirth); err != nil {
 			return nil, err
 		}
+		fillPersonIDs(&p, raw)
 		p.HasImage = p.ImagePath != ""
 		p.Hidden = hidden == 1
 		out = append(out, p)
@@ -56,48 +58,21 @@ func (s *Service) PersonItems(personID int64) ([]Item, error) {
 // GetPerson returns one person by id.
 func (s *Service) GetPerson(id int64) (*Person, error) {
 	var p Person
+	var raw string
 	var hidden int
-	err := s.db().QueryRow(`SELECT id, name, tmdb_id, image_path, hidden FROM people WHERE id = ?`, id).
-		Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImagePath, &hidden)
+	err := s.db().QueryRow(`SELECT id, name, tmdb_id, imdb_id, provider_ids, image_path, hidden, birthday, deathday, place_of_birth FROM people WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &hidden, &p.Birthday, &p.Deathday, &p.PlaceOfBirth)
 	if err != nil {
 		return nil, err
 	}
+	fillPersonIDs(&p, raw)
 	p.Hidden = hidden == 1
 	p.HasImage = p.ImagePath != ""
 	return &p, nil
 }
 
-// MergePeople merges person fromID into toID: item links move over
-// (duplicates dropped), missing tmdb/image on the target are filled from
-// the source, then the source row is deleted.
-func (s *Service) MergePeople(fromID, toID int64) error {
-	if fromID == toID {
-		return fmt.Errorf("cannot merge a person into themselves")
-	}
-	var fromTmdb, fromImg, toTmdb, toImg string
-	if err := s.db().QueryRow(`SELECT tmdb_id, image_path FROM people WHERE id = ?`, fromID).Scan(&fromTmdb, &fromImg); err != nil {
-		return fmt.Errorf("source person not found")
-	}
-	if err := s.db().QueryRow(`SELECT tmdb_id, image_path FROM people WHERE id = ?`, toID).Scan(&toTmdb, &toImg); err != nil {
-		return fmt.Errorf("target person not found")
-	}
-	if _, err := s.db().Exec(`INSERT INTO item_people(item_id, person_id, role, character_name, sort_order)
-		SELECT item_id, ?, role, character_name, sort_order FROM item_people WHERE person_id = ?
-		ON CONFLICT DO NOTHING`, toID, fromID); err != nil {
-		return err
-	}
-	if _, err := s.db().Exec(`DELETE FROM item_people WHERE person_id = ?`, fromID); err != nil {
-		return err
-	}
-	if toTmdb == "" && fromTmdb != "" {
-		s.db().Exec(`UPDATE people SET tmdb_id = ? WHERE id = ?`, fromTmdb, toID)
-	}
-	if toImg == "" && fromImg != "" {
-		s.db().Exec(`UPDATE people SET image_path = ? WHERE id = ?`, fromImg, toID)
-	}
-	_, err := s.db().Exec(`DELETE FROM people WHERE id = ?`, fromID)
-	return err
-}
+// MergePeople lives in person_provider_ids.go (transactional, provider
+// ids union, avatar preserved).
 
 // SetPersonHidden hides or unhides a person (hidden people are omitted from
 // item details).

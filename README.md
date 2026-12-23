@@ -40,6 +40,25 @@
 - 新集补刮：已匹配剧集新增未刮集时，整库/单条刮削只拉含新集的季补集名/简介/播出日期/剧照（新季补季海报），不重拉剧集详情/演职员；TMDB 尚无对应集时对剧集 engage 退避，避免每轮空拉。
 - 并发与队列可见性：整库刮削走有界 worker 池（设置 `scrape_workers`，默认 4，1–16）；`GET /api/admin/scrape/status`（可带 `library_id`）返回 queued/running/done/failed（进程累计）+ pending/waiting_backoff/needs_review/episode_backfill/matched（库内计数），库刮削状态接口与网页进度行同步展示排队/运行/待识别/退避等待数。
 
+## 人物外部 ID（0.13.0，Batch 5a）
+
+- 数据模型（迁移 0014，SQLite/PG 双份）：`people` 新增 `provider_ids`（JSON，小写 provider 键，如 `{"imdb":"nm0000206","tmdb":"11"}`，可含 tvdb/douban/wikidata 等）与 `imdb_id` 列；`tmdb_id`/`imdb_id` 与 JSON 同步维护并建索引，存量 `tmdb_id` 回填进 JSON。`name` 的 UNIQUE 约束去掉——身份认外部 ID，同名不同人（不同 TMDB/IMDb ID）可共存；无外部 ID 时才按精确姓名匹配（同名多行取最早一行）。
+- 刮削填充：credits 只有 TMDB ID，IMDb/wikidata 等从 TMDB `/person/{id}`（append external_ids）补；已存 IMDb ID 的人物跳过拉取，成功结果进程内缓存，拉取失败不阻塞刮削（下轮重试）。头像文件按外部 ID 命名（`metadata/people/<tmdb>.jpg`，无 TMDB 时 `imdb-<id>.jpg`），同名不串图；credits 无头像时用 person detail 的 profile 兜底。
+- NFO 往返：actor 的 `<uniqueid type="tmdb|imdb|...">` 子元素读写往返（也认 `<tmdbid>`/`<imdbid>` 子元素）；扫库按外部 ID 认人，同名异人分开、改名重复合并。
+- DTO：Person DTO、条目详情 `People[]`、Search/Hints 人物都带 `ProviderIds`（Emby 拼写 `Tmdb`/`Imdb`/`Tvdb`/`Douban`/...），无外部 ID 时省略。
+- 按外部 ID 检索（Emby 无标准参数，以下拼写全支持、AND 组合）：`GET /emby/Persons?TmdbId=11`、`?ImdbId=nm0000206`、`?ProviderIds=Tmdb:11,Imdb:nm0000206`（也认 `key=value`、`;` 分隔与 JSON 对象形式）；条目侧 `GET /emby/Users/{id}/Items?PersonTmdbId=11` / `?PersonImdbId=` / `?PersonProviderIds=`。仍受库可见性限制。
+- 合并去重：upsert 时不同外部 ID 指向不同行（tmdb→A、imdb→B）即证明同一人，事务内自动合并；手动合并（`POST /api/people/merge`）同样事务化，item 关联迁移、外部 ID 取并集（目标优先）、头像保留（目标文件不存在时用来源的）。存量重复用 `POST /api/people/dedupe`（管理员）一键清理：按共享外部 ID 分组（传递闭包），每组保留可见/有头像/关联最多的一行，单事务完成，返回合并掉的行数；无外部 ID 的人物永不按姓名自动合并。
+
+## 第五批对照补丁（0.13.2，Batch 5 小八对照）
+
+- **字幕去重反转**：0.13.1 按语言+格式隐藏内嵌轨的规则错误，已反转。内嵌 + 外挂同语言并存合法（`IsExternal`/`DeliveryMethod` 区分），两条都呈现；只去**同源重复**——同一外挂文件两条（canonical 路径/同 inode，含软硬链接）、mediainfo 混入外挂轨（流带外挂 filename）、同 Index 重复流。判定键是文件路径/来源，不是语言+格式；`Film.chi.srt`+`Film.zh.srt`、内嵌 chi+外挂 chi.srt 都保留。Index 不重排、`DefaultSubtitleStreamIndex` 不漂移（默认不跨轨转移）、被删外挂旧 Index 明确 404、Infuse 空格式 `Stream.` 与 VidHub `DeliveryUrl` 均 200、Range 206。
+- **mediainfo 只含内嵌**：写入时清洗（scan 读 `-mediainfo.json`、`SyncMediaInfo`、ffprobe 回写都走 `SanitizeMediainfoJSON`）：ffprobe 形态去掉带外挂 filename 的字幕流与重复 Index，Emby 形态去掉 `IsExternal`/`DeliveryMethod=External` 字幕条目；重复应用同一 payload 幂等不增轨。存量污染呈现时隐藏、自检计数，`POST /api/admin/self-check/repair-mediainfo` 先 `dry_run:true` 预览再 `dry_run:false` 修复（分开两步）。
+- **AnyProviderIdEquals**（Emby 口径）：`GET /emby/Items?AnyProviderIdEquals=imdb.nm0000206,tmdb.123`（逗号多值命中任一、provider 大小写不敏感、IMDb nm 前缀保留）；配 `IncludeItemTypes=Person` 查人（Items 与 `/emby/Persons` 都支持），不带 Person 时按条目自身外部 ID 查（含 tvdb/未知 provider）。仍受库可见性限制。`PersonIds` 仍是内部 ID 查作品。
+- **条目外部 ID 全量**（迁移 0015）：`items.provider_ids` JSON 存全部 provider（未知 NFO `uniqueid` 不再丢，往返无损），tmdb/imdb/douban 列同步；刮削/刷新合并外部 ID、空值不覆盖（只给 TMDB 保留 IMDb/tvdb/未知键）；DTO `ProviderIds` 键 `Tmdb`/`Imdb`/`Tvdb`/未知键首字母大写、值字符串。剧集刮削补 Tvdb。
+- **Person 完整 DTO**：`PremiereDate`=出生、`EndDate`=逝世、`ProductionLocations`=[出生地]（TMDB person detail 填充，迁移 0015 加列，合并时补空）；人物收藏（`person_user_data`，FavoriteItems 端点可收藏人物、合并后不丢、`IncludeItemTypes=Person&Filters=IsFavorite` 可查）。注意人物与条目共用整数 ID 空间，收藏端点在 ID 碰撞时按条目处理（已知 deferral）。
+- **自检扩展**：同源重复轨、mediainfo 不一致（污染文件/条数）、字幕缺失（无任何字幕轨）计数+示例；dry-run 与修复分开（见上）。待识别新增重试（清退避）/取消候选（`POST /api/admin/pending-identification/{id}/retry|cancel`），网页待识别页有按钮。
+- 存量零重扫：迁移 0015 纯加列+回填，旧行 provider_ids 未回填时读路径由热列推导，升级不要求重扫。
+
 ## 目录
 
 - `cmd/hehe-emby/` — 入口

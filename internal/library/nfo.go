@@ -16,18 +16,24 @@ type NFO struct {
 	Premiered     string
 	TmdbID        string
 	ImdbID        string
-	Genres        []string
-	Studios       []string
-	Actors        []NFOActor
-	Season        int
-	Episode       int
+	// ProviderIDs holds every <uniqueid type="..."> (lowercase keys),
+	// including unknown providers, so they round-trip (batch-5 follow-up).
+	ProviderIDs map[string]string
+	Genres      []string
+	Studios     []string
+	Actors      []NFOActor
+	Season      int
+	Episode     int
 }
 
-// NFOActor is one actor entry.
+// NFOActor is one actor entry. ProviderIDs holds the actor's external
+// ids from <uniqueid type="tmdb|imdb|..."> children (lowercase keys),
+// plus <tmdbid>/<imdbid> child elements some writers emit.
 type NFOActor struct {
-	Name      string
-	Role      string
-	Character string
+	Name        string
+	Role        string
+	Character   string
+	ProviderIDs map[string]string
 }
 
 type nfoXML struct {
@@ -48,9 +54,15 @@ type nfoXML struct {
 	TmdbID string `xml:"tmdbid"`
 	ImdbID string `xml:"imdbid"`
 	Actors []struct {
-		Name string `xml:"name"`
-		Role string `xml:"role"`
-		Type string `xml:"type"`
+		Name      string `xml:"name"`
+		Role      string `xml:"role"`
+		Type      string `xml:"type"`
+		UniqueIDs []struct {
+			Type  string `xml:"type,attr"`
+			Value string `xml:",chardata"`
+		} `xml:"uniqueid"`
+		TmdbID string `xml:"tmdbid"`
+		ImdbID string `xml:"imdbid"`
 	} `xml:"actor"`
 }
 
@@ -84,14 +96,21 @@ func ParseNFO(path string) *NFO {
 	if v, err := strconv.Atoi(strings.TrimSpace(x.Episode)); err == nil {
 		n.Episode = v
 	}
+	ids := map[string]string{}
 	for _, u := range x.UniqueIDs {
-		switch strings.ToLower(u.Type) {
-		case "tmdb":
-			n.TmdbID = strings.TrimSpace(u.Value)
-		case "imdb":
-			n.ImdbID = strings.TrimSpace(u.Value)
+		if t := strings.ToLower(strings.TrimSpace(u.Type)); t != "" {
+			ids[t] = strings.TrimSpace(u.Value)
 		}
 	}
+	if n.TmdbID != "" {
+		ids["tmdb"] = n.TmdbID
+	}
+	if n.ImdbID != "" {
+		ids["imdb"] = n.ImdbID
+	}
+	n.ProviderIDs = NormalizeProviderIDs(ids)
+	n.TmdbID = n.ProviderIDs["tmdb"]
+	n.ImdbID = n.ProviderIDs["imdb"]
 	for _, g := range x.Genres {
 		if g = strings.TrimSpace(g); g != "" {
 			n.Genres = append(n.Genres, g)
@@ -111,7 +130,20 @@ func ParseNFO(path string) *NFO {
 		if role == "" {
 			role = "Actor"
 		}
-		n.Actors = append(n.Actors, NFOActor{Name: name, Role: role, Character: strings.TrimSpace(a.Role)})
+		ids := map[string]string{}
+		for _, u := range a.UniqueIDs {
+			if t := strings.ToLower(strings.TrimSpace(u.Type)); t != "" {
+				ids[t] = strings.TrimSpace(u.Value)
+			}
+		}
+		if v := strings.TrimSpace(a.TmdbID); v != "" {
+			ids["tmdb"] = v
+		}
+		if v := strings.TrimSpace(a.ImdbID); v != "" {
+			ids["imdb"] = v
+		}
+		n.Actors = append(n.Actors, NFOActor{Name: name, Role: role, Character: strings.TrimSpace(a.Role),
+			ProviderIDs: NormalizeProviderIDs(ids)})
 	}
 	return n
 }

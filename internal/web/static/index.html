@@ -261,6 +261,8 @@ function renderShell(parts,query){
         ${navItem('/admin/dashboard','◈','仪表盘',parts[1]==='dashboard')}
         ${navItem('/admin/libraries','▤','媒体库管理',parts[1]==='libraries')}
         ${navItem('/admin/metadata','✦','元数据',parts[1]==='metadata')}
+        ${navItem('/admin/pending','？','待识别',parts[1]==='pending')}
+        ${navItem('/admin/selfcheck','✓','自检',parts[1]==='selfcheck')}
         ${navItem('/admin/users','⚇','用户',parts[1]==='users')}
         ${navItem('/admin/scheduler','◷','计划任务',parts[1]==='scheduler')}
         ${navItem('/admin/backup','⛁','备份',parts[1]==='backup')}
@@ -535,7 +537,7 @@ async function loadSubs(id){
   try{
     const j=await api('/api/items/'+id+'/subtitles');const ss=j.subtitles||[];
     const isAdmin=me&&me.is_admin;
-    el.innerHTML='<h3>字幕</h3><div class="card">'+(ss.length?ss.map(s=>`<div class="row" style="justify-content:space-between;padding:6px 0"><span class="small">${esc(s.name)}</span>${isAdmin?`<button class="btn danger-soft sm" onclick="delSub(${id},'${esc(s.path)}')">删</button>`:''}</div>`).join(''):'<span class="muted small">无字幕</span>')+
+    el.innerHTML='<h3>字幕</h3><div class="card">'+(ss.length?ss.map(s=>`<div class="row" style="justify-content:space-between;padding:6px 0"><span class="small">${esc(s.name)}${s.hidden_duplicate?' <span class="badge warn">重复，已隐藏（保留 #'+s.duplicate_of_index+'）</span>':''}</span>${isAdmin?`<button class="btn danger-soft sm" onclick="delSub(${id},'${esc(s.path)}')">删</button>`:''}</div>`).join(''):'<span class="muted small">无字幕</span>')+
     (isAdmin?`<div class="row" style="margin-top:10px"><input type="file" id="subfile" style="flex:1"><button class="btn secondary" onclick="uploadSub(${id})">上传字幕</button></div>`:'')+'</div>';
   }catch(e){}
 }
@@ -590,8 +592,116 @@ async function pagePerson(c,id){
 // ---------- admin ----------
 function pageAdmin(c,sub){
   if(!(me&&me.is_admin)){c.innerHTML='<div class="empty">需要管理员权限</div>';return}
-  const pages={dashboard:admDashboard,libraries:admLibraries,metadata:admMetadata,users:admUsers,scheduler:admScheduler,backup:admBackup,notify:admNotify,logs:admLogs,system:admSystem,plugins:admPlugins};
+  const pages={dashboard:admDashboard,libraries:admLibraries,metadata:admMetadata,pending:admPending,selfcheck:admSelfCheck,users:admUsers,scheduler:admScheduler,backup:admBackup,notify:admNotify,logs:admLogs,system:admSystem,plugins:admPlugins};
   (pages[sub]||admDashboard)(c);
+}
+// ---------- pending identification (batch 5b) ----------
+async function admPending(c){
+  c.innerHTML=`<h2>待识别</h2>
+    <p class="muted small">自动刮削匹配置信度低于阈值、未自动应用的条目。候选来自刮削时记录的最佳匹配；「用候选识别」直接按候选 TMDB ID 刮削，「手动搜索」可另选。</p>
+    <div id="pending-body"><div class="empty">加载中…</div></div>`;
+  try{
+    const j=await api('/api/admin/pending-identification?limit=100');
+    const items=j.items||[];
+    if(!items.length){
+      $('#pending-body').innerHTML='<div class="empty">没有待识别条目。低置信度候选会出现在这里；无候选的未匹配条目见「自检」页的未匹配计数。</div>';
+      return;
+    }
+    $('#pending-body').innerHTML=`<p class="small muted">共 ${j.total} 条${j.total>items.length?'（显示前 '+items.length+' 条）':''}</p>
+      <div class="card"><table>
+      <tr><th>条目</th><th>候选</th><th>置信度</th><th>尝试</th><th>下次重试</th><th></th></tr>
+      ${items.map(it=>`<tr>
+        <td><a href="#/item/${it.id}">${esc(it.name)}</a> <span class="badge">${it.type==='series'?'剧集':'电影'}</span>
+          <div class="tiny muted">${esc(it.library_name||'')}${it.year?' · '+it.year:''}</div>
+          <div class="tiny muted">${esc(it.path||'')}</div></td>
+        <td>${esc(it.scrape_candidate_name||'-')}<div class="tiny muted">TMDB ${esc(it.scrape_candidate_tmdb_id||'')}</div></td>
+        <td>${Math.round((it.scrape_candidate_score||0)*100)}%</td>
+        <td>${it.scrape_attempts||0}</td>
+        <td class="small">${it.scrape_next_retry_at?fmtTime(it.scrape_next_retry_at):'-'}</td>
+        <td><div class="row">
+          <button class="btn sm" onclick="pendingApply(${it.id},${parseInt(it.scrape_candidate_tmdb_id,10)||0})">用候选识别</button>
+          <button class="btn secondary sm" onclick="identifyDlg(${it.id})">手动搜索</button>
+          <button class="btn secondary sm" onclick="pendingAction(${it.id},'retry')">立即重试</button>
+          <button class="btn secondary sm" onclick="pendingAction(${it.id},'cancel')">取消候选</button>
+        </div></td></tr>`).join('')}
+      </table></div>`;
+  }catch(e){$('#pending-body').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+async function pendingAction(id,action){
+  try{
+    await api('/api/admin/pending-identification/'+id+'/'+action,{method:'POST'});
+    toast(action==='retry'?'已清除退避，下次刮削重试':'已取消候选');
+    render();
+  }catch(e){toast(e.message)}
+}
+async function pendingApply(id,tmdbID){
+  if(!tmdbID){toast('候选 TMDB ID 无效');return}
+  try{
+    const j=await api('/api/items/'+id+'/identify',{method:'POST',body:JSON.stringify({tmdb_id:tmdbID})});
+    toast(j.matched?'已识别：'+j.name:'识别未成功');
+    render();
+  }catch(e){toast(e.message)}
+}
+// ---------- self-check (batch 5b) ----------
+async function admSelfCheck(c){
+  c.innerHTML=`<h2>自检</h2>
+    <p class="muted small">只读报告，不修改任何数据。重复字幕只指同源重复（同一外挂文件两条、mediainfo 混入外挂轨）；内嵌与外挂同语言并存合法、都保留。文件本身不动；mediainfo 污染可用下方按钮先预览（dry-run）再修复。计数精确，示例最多 50 条；大库需逐文件 stat 与查字幕目录，可能需要一些时间。</p>
+    <div class="row" style="margin-bottom:16px"><button class="btn secondary" onclick="render()">重新检查</button><span id="sc-time" class="tiny muted"></span></div>
+    <div id="selfcheck-body"><div class="empty">检查中…</div></div>`;
+  try{
+    const j=await api('/api/admin/self-check');
+    const t=j.totals||{},dup=j.duplicate_subtitles||{},miss=j.missing_mediainfo||{},sc=j.scrape||{},or=j.orphans||{},mi=j.mediainfo_inconsistency||{},ms=j.missing_subtitles||{};
+    $('#sc-time').textContent='生成于 '+fmtTime(j.generated_at);
+    const stat=(v,k)=>`<div class="stat-card"><div class="v">${v||0}</div><div class="k">${k}</div></div>`;
+    const issueName={missing_file:'文件缺失',no_files:'无文件',parent_missing:'父级缺失',series_missing:'剧集缺失',library_missing:'媒体库缺失'};
+    $('#selfcheck-body').innerHTML=`
+      <div class="stat-grid">
+        ${stat(t.libraries,'媒体库')}${stat(t.items,'条目')}${stat(t.files,'文件')}
+        ${stat(dup.hidden_tracks,'同源重复字幕轨道（涉及 '+(dup.files_affected||0)+' 个文件）')}
+        ${stat(mi.files,'mediainfo 混入外挂轨文件（'+(mi.external_entries||0)+' 条）')}
+        ${stat(ms.files,'无任何字幕轨文件')}
+        ${stat(miss.files,'缺 mediainfo 文件')}
+        ${stat(sc.unmatched,'未匹配（待重试 '+(sc.pending_due||0)+' · 退避等待 '+(sc.waiting_backoff||0)+'）')}
+        ${stat(sc.low_confidence_pending,'低置信度待识别')}
+        ${stat((or.missing_files||0)+(or.items_with_no_files||0)+(or.parent_missing||0)+(or.series_missing||0)+(or.library_missing||0),'孤儿问题')}
+      </div>
+      <div class="row" style="margin:12px 0">
+        <button class="btn secondary" onclick="repairMediainfo(true)">预览 mediainfo 修复（dry-run）</button>
+        <button class="btn" onclick="repairMediainfo(false)">修复 mediainfo 污染</button>
+        <span id="sc-repair" class="tiny muted"></span>
+      </div>
+      <h3>刮削状态</h3><div class="card"><table>
+        <tr><td class="muted">已匹配</td><td>${sc.matched||0}</td></tr>
+        <tr><td class="muted">未匹配 · 到期可重试</td><td>${sc.pending_due||0}</td></tr>
+        <tr><td class="muted">未匹配 · 退避等待中</td><td>${sc.waiting_backoff||0}</td></tr>
+        <tr><td class="muted">低置信度待识别</td><td>${sc.low_confidence_pending||0} <button class="btn secondary sm" onclick="nav('/admin/pending')">去处理</button></td></tr>
+        <tr><td class="muted">剧集新集待补刮</td><td>${sc.episode_backfill||0}</td></tr>
+      </table></div>
+      <h3>孤儿条目</h3><div class="card"><table>
+        <tr><td class="muted">文件缺失（条目数）</td><td>${or.missing_files||0}（${or.items_with_missing_files||0}）</td></tr>
+        <tr><td class="muted">电影/集无文件</td><td>${or.items_with_no_files||0}</td></tr>
+        <tr><td class="muted">父级缺失</td><td>${or.parent_missing||0}</td></tr>
+        <tr><td class="muted">所属剧集缺失</td><td>${or.series_missing||0}</td></tr>
+        <tr><td class="muted">所属媒体库缺失</td><td>${or.library_missing||0}</td></tr>
+      </table>
+      ${(or.examples||[]).length?'<table style="margin-top:10px"><tr><th>问题</th><th>条目</th><th>详情</th></tr>'+or.examples.map(e=>`<tr><td><span class="badge warn">${esc(issueName[e.issue]||e.issue)}</span></td><td><a href="#/item/${e.item_id}">${esc(e.name||('#'+e.item_id))}</a></td><td class="tiny muted">${esc(e.detail||e.type||'')}</td></tr>`).join('')+'</table>':'<p class="small muted" style="margin-top:10px">没有孤儿条目。</p>'}
+      </div>
+      <h3>重复字幕示例</h3><div class="card">${(dup.examples||[]).length?
+        '<table><tr><th>条目</th><th>隐藏轨道</th><th>保留轨道</th><th>文件</th></tr>'+dup.examples.map(e=>`<tr><td><a href="#/item/${e.item_id}">${esc(e.item_name)}</a></td><td class="small">#${e.hidden_index} ${esc(e.language||'')} ${esc(e.codec)}${e.external?'（外挂）':'（内嵌）'}</td><td class="small">#${e.kept_index}（外挂）</td><td class="tiny muted">${esc(e.path)}</td></tr>`).join('')+'</table>'
+        :'<span class="muted small">没有重复字幕。</span>'}</div>
+      <h3>缺 mediainfo 示例</h3><div class="card">${(miss.examples||[]).length?
+        '<table><tr><th>条目</th><th>文件</th></tr>'+miss.examples.map(e=>`<tr><td><a href="#/item/${e.item_id}">${esc(e.item_name)}</a></td><td class="tiny muted">${esc(e.path)}</td></tr>`).join('')+'</table>'
+        :'<span class="muted small">所有非 strm 文件都有 mediainfo。</span>'}</div>`;
+  }catch(e){$('#selfcheck-body').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+async function repairMediainfo(dry){
+  try{
+    const j=await api('/api/admin/self-check/repair-mediainfo',{method:'POST',body:JSON.stringify({dry_run:dry})});
+    const msg=(dry?'预览：将修复 ':'已修复 ')+j.files+' 个文件、'+j.external_entries+' 条外挂轨记录';
+    const el=$('#sc-repair');if(el)el.textContent=msg;
+    toast(msg);
+    if(!dry)render();
+  }catch(e){toast(e.message)}
 }
 async function fetchRatings(id){
   try{const j=await api('/api/items/'+id+'/ratings',{method:'POST'});toast('评分已更新：豆瓣 '+(j.douban_rating||'-')+' / MDB '+(j.mdblist_rating||'-'));render()}catch(e){toast(e.message)}

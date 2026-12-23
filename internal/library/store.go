@@ -32,6 +32,11 @@ func NewService(h *store.Holder) *Service {
 
 func (s *Service) db() *store.DB { return s.store.Get().DB }
 
+// DB exposes the underlying store DB for diagnostics and tests that
+// seed legacy rows (e.g. pre-sanitization mediainfo). Production
+// code paths should use Service methods.
+func (s *Service) DB() *store.DB { return s.db() }
+
 // visibleClause builds a library-visibility WHERE fragment for alias
 // (e.g. "i"). restricted=false means unrestricted (admin/all folders).
 func visibleClause(alias string, visible []int64, restricted bool) (string, []any) {
@@ -333,12 +338,13 @@ func scanItemExtra(row interface{ Scan(...any) error }, extra ...any) (*Item, er
 	var it Item
 	var parent, series sql.NullInt64
 	var locked int
+	var rawProviderIDs string
 	dests := []any{&it.ID, &it.LibraryID, &parent, &series, &it.Type, &it.Name, &it.SortName,
 		&it.Year, &it.Overview, &it.TmdbID, &it.ImdbID, &it.SeasonNumber, &it.EpisodeNumber,
 		&it.PremiereDate, &it.Path, &it.Rating, &it.ScrapedAt, &locked, &it.CreatedAt, &it.UpdatedAt,
 		&it.DoubanRating, &it.MDBListRating, &it.DoubanID, &it.OriginalName,
 		&it.ScrapeAttempts, &it.ScrapeNextRetryAt, &it.ScrapeCandidateTmdbID,
-		&it.ScrapeCandidateName, &it.ScrapeCandidateScore}
+		&it.ScrapeCandidateName, &it.ScrapeCandidateScore, &rawProviderIDs}
 	err := row.Scan(append(dests, extra...)...)
 	if err != nil {
 		return nil, err
@@ -346,13 +352,15 @@ func scanItemExtra(row interface{ Scan(...any) error }, extra ...any) (*Item, er
 	it.ParentID = parent.Int64
 	it.SeriesID = series.Int64
 	it.Locked = locked == 1
+	fillItemIDs(&it, rawProviderIDs)
 	return &it, nil
 }
 
 const itemCols = `id, library_id, parent_id, series_id, type, name, sort_name, year, overview,
 	tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, rating, scraped_at, locked, created_at, updated_at,
 	douban_rating, mdblist_rating, douban_id, original_name,
-	scrape_attempts, scrape_next_retry_at, scrape_candidate_tmdb_id, scrape_candidate_name, scrape_candidate_score`
+	scrape_attempts, scrape_next_retry_at, scrape_candidate_tmdb_id, scrape_candidate_name, scrape_candidate_score,
+	provider_ids`
 
 // ListItems returns filtered items (top-level movies/series by default).
 func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
@@ -498,6 +506,14 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 		for _, n := range q.PersonNames {
 			args = append(args, n)
 		}
+	}
+	if clause, clauseArgs := s.personProviderClause("pp", q.PersonProviderIDs); clause != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM item_people ip JOIN people pp ON pp.id = ip.person_id WHERE ip.item_id = i.id AND ("+clause+"))")
+		args = append(args, clauseArgs...)
+	}
+	if clause, clauseArgs := s.itemAnyProviderClause("i", q.AnyProviderIDs); clause != "" {
+		where = append(where, "("+clause+")")
+		args = append(args, clauseArgs...)
 	}
 	// Per-user state filters (Filters/IsPlayed/IsFavorite). No user_data
 	// row means unplayed/unfavorite.
@@ -696,6 +712,14 @@ func (s *Service) PeopleList(libraryID int64, search string, limit, offset int) 
 // PeopleListVisible is PeopleList restricted to people appearing in
 // visible libraries (when restricted).
 func (s *Service) PeopleListVisible(libraryID int64, search string, limit, offset int, visible []int64, restricted bool) ([]Person, int, error) {
+	return s.PeopleListFilteredVisible(libraryID, search, nil, nil, limit, offset, visible, restricted)
+}
+
+// PeopleListFilteredVisible is PeopleListVisible plus an external-id
+// filter: only people carrying ALL of providerIDs (lowercase provider
+// keys, e.g. {"tmdb": "11"} or {"imdb": "nm0000206"}) are returned.
+// Backs GET /emby/Persons?TmdbId= / ?ImdbId= / ?ProviderIds=.
+func (s *Service) PeopleListFilteredVisible(libraryID int64, search string, providerIDs map[string]string, anyProviderIDs []ProviderIDRef, limit, offset int, visible []int64, restricted bool) ([]Person, int, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -724,12 +748,21 @@ func (s *Service) PeopleListVisible(libraryID int64, search string, limit, offse
 		where = append(where, "p.name "+s.db().Dialect().LikeOp()+" ?")
 		args = append(args, "%"+search+"%")
 	}
+	if clause, clauseArgs := s.personProviderClause("p", providerIDs); clause != "" {
+		where = append(where, "("+clause+")")
+		args = append(args, clauseArgs...)
+	}
+	// AnyProviderIdEquals: OR over provider.id pairs (Emby form).
+	if clause, clauseArgs := s.personAnyProviderClause("p", anyProviderIDs); clause != "" {
+		where = append(where, "("+clause+")")
+		args = append(args, clauseArgs...)
+	}
 	w := strings.Join(where, " AND ")
 	var total int
 	if err := s.db().QueryRow("SELECT COUNT(*) FROM people p WHERE "+w, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db().Query("SELECT p.id, p.name, p.tmdb_id, p.image_path FROM people p WHERE "+w+" ORDER BY p.name LIMIT ? OFFSET ?",
+	rows, err := s.db().Query("SELECT p.id, p.name, p.tmdb_id, p.imdb_id, p.provider_ids, p.image_path, p.birthday, p.deathday, p.place_of_birth FROM people p WHERE "+w+" ORDER BY p.name, p.id LIMIT ? OFFSET ?",
 		append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -738,7 +771,9 @@ func (s *Service) PeopleListVisible(libraryID int64, search string, limit, offse
 	out := []Person{}
 	for rows.Next() {
 		var p Person
-		if rows.Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImagePath) == nil {
+		var raw string
+		if rows.Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &p.Birthday, &p.Deathday, &p.PlaceOfBirth) == nil {
+			fillPersonIDs(&p, raw)
 			p.HasImage = p.ImagePath != ""
 			out = append(out, p)
 		}
@@ -828,11 +863,13 @@ func (s *Service) GetItem(id, userID int64) (*ItemDetail, error) {
 		}
 		irows.Close()
 	}
-	prows, err := s.db().Query(`SELECT p.id, p.name, ip.role, ip.character_name, p.tmdb_id, p.image_path FROM item_people ip JOIN people p ON p.id = ip.person_id WHERE ip.item_id = ? AND p.hidden = 0 ORDER BY ip.sort_order`, id)
+	prows, err := s.db().Query(`SELECT p.id, p.name, ip.role, ip.character_name, p.tmdb_id, p.imdb_id, p.provider_ids, p.image_path, p.birthday, p.deathday, p.place_of_birth FROM item_people ip JOIN people p ON p.id = ip.person_id WHERE ip.item_id = ? AND p.hidden = 0 ORDER BY ip.sort_order`, id)
 	if err == nil {
 		for prows.Next() {
 			var p Person
-			if err := prows.Scan(&p.ID, &p.Name, &p.Role, &p.Character, &p.TmdbID, &p.ImagePath); err == nil {
+			var raw string
+			if err := prows.Scan(&p.ID, &p.Name, &p.Role, &p.Character, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &p.Birthday, &p.Deathday, &p.PlaceOfBirth); err == nil {
+				fillPersonIDs(&p, raw)
 				p.HasImage = p.ImagePath != ""
 				d.People = append(d.People, p)
 			}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,22 @@ type Service struct {
 	running int
 	done    int // cumulative since process start
 	failed  int // cumulative since process start
+
+	// personCache memoizes successful TMDB person-detail lookups
+	// (external ids + profile path) by TMDB person id for the process
+	// lifetime, so a prolific actor is fetched once, not per title.
+	personMu    sync.Mutex
+	personCache map[int]personEnrichment
+}
+
+// personEnrichment is what a TMDB person detail adds over a credits
+// entry: the external id set and a profile path fallback.
+type personEnrichment struct {
+	providerIDs  map[string]string
+	profilePath  string
+	birthday     string
+	deathday     string
+	placeOfBirth string
 }
 
 // NewService builds the scrape service. Downloaded images go under
@@ -319,6 +336,7 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 		PremiereDate: td.FirstAirDate,
 		TmdbID:       strconv.Itoa(td.ID),
 		ImdbID:       td.ExternalIDs.ImdbID,
+		ProviderIDs:  tvProviderIDs(td),
 		Year:         yearOf(td.FirstAirDate),
 		Rating:       td.VoteAverage,
 		Genres:       names(td.Genres),
@@ -524,7 +542,9 @@ func names(in []Named) []string {
 	return out
 }
 
-// people converts credits to ScrapedPerson, downloading profile images.
+// people converts credits to ScrapedPerson, enriching each entry with
+// external ids from the TMDB person detail and downloading profile
+// images keyed by external id.
 func (s *Service) people(c *Client, credits Credits) []library.ScrapedPerson {
 	cast := append([]CastMember{}, credits.Cast...)
 	sort.Slice(cast, func(i, j int) bool { return cast[i].Order < cast[j].Order })
@@ -533,10 +553,7 @@ func (s *Service) people(c *Client, credits Credits) []library.ScrapedPerson {
 	}
 	out := []library.ScrapedPerson{}
 	for _, m := range cast {
-		out = append(out, library.ScrapedPerson{
-			Name: m.Name, TmdbID: strconv.Itoa(m.ID), Role: "Actor", Character: m.Character,
-			ImagePath: s.personImage(c, m.ID, m.ProfilePath),
-		})
+		out = append(out, s.scrapedPerson(c, m.Name, m.ID, m.ProfilePath, "Actor", m.Character))
 	}
 	directors := 0
 	for _, m := range credits.Crew {
@@ -544,28 +561,122 @@ func (s *Service) people(c *Client, credits Credits) []library.ScrapedPerson {
 			continue
 		}
 		directors++
-		out = append(out, library.ScrapedPerson{
-			Name: m.Name, TmdbID: strconv.Itoa(m.ID), Role: "Director",
-			ImagePath: s.personImage(c, m.ID, m.ProfilePath),
-		})
+		out = append(out, s.scrapedPerson(c, m.Name, m.ID, m.ProfilePath, "Director", ""))
 	}
 	return out
 }
 
-func (s *Service) personImage(c *Client, tmdbID int, profilePath string) string {
+func (s *Service) scrapedPerson(c *Client, name string, tmdbID int, profilePath, role, character string) library.ScrapedPerson {
+	ids, profile, bio := s.enrichPerson(c, tmdbID, profilePath)
+	return library.ScrapedPerson{
+		Name: name, TmdbID: ids["tmdb"], ImdbID: ids["imdb"], ProviderIDs: ids,
+		Role: role, Character: character,
+		ImagePath:    s.personImage(c, ids, profile),
+		Birthday:     bio.birthday,
+		Deathday:     bio.deathday,
+		PlaceOfBirth: bio.placeOfBirth,
+	}
+}
+
+// tvProviderIDs is the series external-id set (tmdb/imdb/tvdb).
+func tvProviderIDs(td *TVDetails) map[string]string {
+	ids := map[string]string{}
+	if td.ID > 0 {
+		ids["tmdb"] = strconv.Itoa(td.ID)
+	}
+	if td.ExternalIDs.ImdbID != "" {
+		ids["imdb"] = td.ExternalIDs.ImdbID
+	}
+	if td.ExternalIDs.TvdbID > 0 {
+		ids["tvdb"] = strconv.Itoa(td.ExternalIDs.TvdbID)
+	}
+	return ids
+}
+
+// enrichPerson returns the full external id set for a credits entry.
+// Credits only carry the TMDB id, so the IMDb id (and wikidata etc.)
+// come from /person/{id}; the fetch is skipped when the stored person
+// already has an IMDb id, and successful fetches are cached for the
+// process. A failed fetch is non-fatal: the TMDB id alone still
+// identifies the person, and the next scrape retries the detail.
+func (s *Service) enrichPerson(c *Client, tmdbID int, profilePath string) (map[string]string, string, personEnrichment) {
+	ids := map[string]string{}
+	if tmdbID > 0 {
+		ids["tmdb"] = strconv.Itoa(tmdbID)
+	}
+	if tmdbID <= 0 {
+		return ids, profilePath, personEnrichment{}
+	}
+	if known, err := s.lib.PersonByProviderID("tmdb", ids["tmdb"]); err == nil && known.ImdbID != "" && known.Birthday != "" {
+		for k, v := range known.ProviderIDs {
+			ids[k] = v
+		}
+		return ids, profilePath, personEnrichment{
+			birthday: known.Birthday, deathday: known.Deathday, placeOfBirth: known.PlaceOfBirth,
+		}
+	}
+	s.personMu.Lock()
+	cached, ok := s.personCache[tmdbID]
+	s.personMu.Unlock()
+	if !ok {
+		detail, err := c.PersonDetails(tmdbID)
+		if err != nil {
+			s.log.Warn("person detail fetch failed", "tmdb", tmdbID, "err", err)
+			return ids, profilePath, personEnrichment{}
+		}
+		cached = personEnrichment{providerIDs: detail.ExternalIDs.ProviderIDs(), profilePath: detail.ProfilePath,
+			birthday: detail.Birthday, deathday: detail.Deathday, placeOfBirth: detail.PlaceOfBirth}
+		if detail.ImdbID != "" {
+			cached.providerIDs["imdb"] = detail.ImdbID
+		}
+		s.personMu.Lock()
+		if s.personCache == nil {
+			s.personCache = map[int]personEnrichment{}
+		}
+		s.personCache[tmdbID] = cached
+		s.personMu.Unlock()
+	}
+	for k, v := range cached.providerIDs {
+		ids[k] = v
+	}
+	if profilePath == "" {
+		profilePath = cached.profilePath
+	}
+	return ids, profilePath, cached
+}
+
+// personImage downloads a profile image to a file keyed by external
+// id (people/<tmdb>.jpg, falling back to people/imdb-<id>.jpg), so
+// homonyms never share an avatar file and re-scrapes reuse it.
+func (s *Service) personImage(c *Client, ids map[string]string, profilePath string) string {
 	if profilePath == "" {
 		return ""
 	}
+	key := ids["tmdb"]
+	if key == "" && ids["imdb"] != "" {
+		key = "imdb-" + ids["imdb"]
+	}
+	if key == "" {
+		return ""
+	}
+	// External ids are provider-controlled strings; keep the file
+	// name to a safe alphabet.
+	key = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, key)
 	dir := filepath.Join(s.metadataDir, "people")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
-	dest := filepath.Join(dir, fmt.Sprintf("%d.jpg", tmdbID))
+	dest := filepath.Join(dir, key+".jpg")
 	if _, err := os.Stat(dest); err == nil {
 		return dest
 	}
 	if err := c.DownloadImage(profilePath, "w185", dest); err != nil {
-		s.log.Warn("person image download failed", "tmdb", tmdbID, "err", err)
+		s.log.Warn("person image download failed", "person", key, "err", err)
 		return ""
 	}
 	return dest

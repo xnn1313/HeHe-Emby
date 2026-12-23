@@ -13,26 +13,31 @@ import (
 // is written next to the media in Emby/Kodi NFO format so other servers
 // (Emby included) can read it. Readonly libraries never get writes.
 
+type nfoUniqueID struct {
+	Type  string `xml:"type,attr"`
+	Value string `xml:",chardata"`
+}
+
+type nfoWriteActor struct {
+	Name      string        `xml:"name"`
+	Role      string        `xml:"role,omitempty"`
+	Type      string        `xml:"type,omitempty"`
+	UniqueIDs []nfoUniqueID `xml:"uniqueid,omitempty"`
+}
+
 type nfoWriteXML struct {
-	XMLName   xml.Name `xml:""`
-	Title     string   `xml:"title,omitempty"`
-	Year      string   `xml:"year,omitempty"`
-	Plot      string   `xml:"plot,omitempty"`
-	Premiered string   `xml:"premiered,omitempty"`
-	Rating    string   `xml:"rating,omitempty"`
-	Season    string   `xml:"season,omitempty"`
-	Episode   string   `xml:"episode,omitempty"`
-	Genres    []string `xml:"genre,omitempty"`
-	Studios   []string `xml:"studio,omitempty"`
-	UniqueIDs []struct {
-		Type  string `xml:"type,attr"`
-		Value string `xml:",chardata"`
-	} `xml:"uniqueid,omitempty"`
-	Actors []struct {
-		Name string `xml:"name"`
-		Role string `xml:"role,omitempty"`
-		Type string `xml:"type,omitempty"`
-	} `xml:"actor,omitempty"`
+	XMLName   xml.Name        `xml:""`
+	Title     string          `xml:"title,omitempty"`
+	Year      string          `xml:"year,omitempty"`
+	Plot      string          `xml:"plot,omitempty"`
+	Premiered string          `xml:"premiered,omitempty"`
+	Rating    string          `xml:"rating,omitempty"`
+	Season    string          `xml:"season,omitempty"`
+	Episode   string          `xml:"episode,omitempty"`
+	Genres    []string        `xml:"genre,omitempty"`
+	Studios   []string        `xml:"studio,omitempty"`
+	UniqueIDs []nfoUniqueID   `xml:"uniqueid,omitempty"`
+	Actors    []nfoWriteActor `xml:"actor,omitempty"`
 }
 
 // NFOPathForItem returns where an item's NFO belongs (Emby naming).
@@ -103,24 +108,29 @@ func (s *Service) WriteNFOForItem(itemID int64) error {
 			x.Studios = append(x.Studios, t.Name)
 		}
 	}
+	// Item external ids round-trip as <uniqueid> children, unknown
+	// providers included (tmdb, imdb first, then alphabetical).
+	itemIDs := mergeIDSets(map[string]string{
+		"tmdb": detail.TmdbID, "imdb": detail.ImdbID, "douban": detail.DoubanID,
+	}, detail.ProviderIDs)
 	if detail.TmdbID != "" {
-		x.UniqueIDs = append(x.UniqueIDs, struct {
-			Type  string `xml:"type,attr"`
-			Value string `xml:",chardata"`
-		}{"tmdb", detail.TmdbID})
+		itemIDs["tmdb"] = detail.TmdbID
 	}
 	if detail.ImdbID != "" {
-		x.UniqueIDs = append(x.UniqueIDs, struct {
-			Type  string `xml:"type,attr"`
-			Value string `xml:",chardata"`
-		}{"imdb", detail.ImdbID})
+		itemIDs["imdb"] = detail.ImdbID
+	}
+	for _, k := range sortedProviderKeys(itemIDs) {
+		x.UniqueIDs = append(x.UniqueIDs, nfoUniqueID{k, itemIDs[k]})
 	}
 	for _, p := range detail.People {
-		x.Actors = append(x.Actors, struct {
-			Name string `xml:"name"`
-			Role string `xml:"role,omitempty"`
-			Type string `xml:"type,omitempty"`
-		}{p.Name, p.Character, p.Role})
+		actor := nfoWriteActor{Name: p.Name, Role: p.Character, Type: p.Role}
+		// Person external ids round-trip as actor <uniqueid> children
+		// (tmdb, imdb first, then the rest alphabetically).
+		ids := mergeIDSets(map[string]string{"tmdb": p.TmdbID, "imdb": p.ImdbID}, p.ProviderIDs)
+		for _, k := range sortedProviderKeys(ids) {
+			actor.UniqueIDs = append(actor.UniqueIDs, nfoUniqueID{k, ids[k]})
+		}
+		x.Actors = append(x.Actors, actor)
 	}
 	data, err := xml.MarshalIndent(x, "", "  ")
 	if err != nil {
