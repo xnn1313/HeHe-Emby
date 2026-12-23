@@ -43,6 +43,7 @@ const (
 	Subtitle Category = "subtitle" // subtitle stream fetches
 	API      Category = "api"      // everything else
 	Admin    Category = "admin"    // /api/admin/*
+	Stream   Category = "stream"   // video stream bytes (Range)
 )
 
 // Limit is a token-bucket configuration.
@@ -62,6 +63,7 @@ var Defaults = map[Category]Limit{
 	Subtitle: {Rate: 30, Burst: 60},
 	API:      {Rate: 20, Burst: 120},
 	Admin:    {Rate: 10, Burst: 60},
+	Stream:   {Rate: 30, Burst: 120},
 }
 
 // AnonDefaults are the unauthenticated per-IP limits (login/auth are
@@ -76,6 +78,7 @@ var AnonDefaults = map[Category]Limit{
 	Subtitle: {Rate: 10, Burst: 30},
 	API:      {Rate: 10, Burst: 60},
 	Admin:    {Rate: 5, Burst: 30},
+	Stream:   {Rate: 5, Burst: 30},
 }
 
 type bucket struct {
