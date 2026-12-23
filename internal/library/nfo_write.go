@@ -3,6 +3,7 @@ package library
 import (
 	"encoding/xml"
 	"fmt"
+	"hehe-emby/internal/settings"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,19 +26,27 @@ type nfoWriteActor struct {
 	UniqueIDs []nfoUniqueID `xml:"uniqueid,omitempty"`
 }
 
+type nfoWriteMarker struct {
+	Type  string `xml:"type,attr"`
+	Start string `xml:"start,attr"` // seconds
+	End   string `xml:"end,attr"`
+}
+
 type nfoWriteXML struct {
-	XMLName   xml.Name        `xml:""`
-	Title     string          `xml:"title,omitempty"`
-	Year      string          `xml:"year,omitempty"`
-	Plot      string          `xml:"plot,omitempty"`
-	Premiered string          `xml:"premiered,omitempty"`
-	Rating    string          `xml:"rating,omitempty"`
-	Season    string          `xml:"season,omitempty"`
-	Episode   string          `xml:"episode,omitempty"`
-	Genres    []string        `xml:"genre,omitempty"`
-	Studios   []string        `xml:"studio,omitempty"`
-	UniqueIDs []nfoUniqueID   `xml:"uniqueid,omitempty"`
-	Actors    []nfoWriteActor `xml:"actor,omitempty"`
+	XMLName   xml.Name `xml:""`
+	Title     string   `xml:"title,omitempty"`
+	Year      string   `xml:"year,omitempty"`
+	Plot      string   `xml:"plot,omitempty"`
+	Premiered string   `xml:"premiered,omitempty"`
+	Rating    string   `xml:"rating,omitempty"`
+	Season    string   `xml:"season,omitempty"`
+	Episode   string   `xml:"episode,omitempty"`
+	Genres    []string `xml:"genre,omitempty"`
+	// Markers (batch 3 markerExport): intro/credits seconds.
+	Markers   []nfoWriteMarker `xml:"marker,omitempty"`
+	Studios   []string         `xml:"studio,omitempty"`
+	UniqueIDs []nfoUniqueID    `xml:"uniqueid,omitempty"`
+	Actors    []nfoWriteActor  `xml:"actor,omitempty"`
 }
 
 // NFOPathForItem returns where an item's NFO belongs (Emby naming).
@@ -131,6 +140,17 @@ func (s *Service) WriteNFOForItem(itemID int64) error {
 			actor.UniqueIDs = append(actor.UniqueIDs, nfoUniqueID{k, ids[k]})
 		}
 		x.Actors = append(x.Actors, actor)
+	}
+	if settings.Bool(s.store, "markerExport") {
+		if markers, err := s.GetMarkers(itemID); err == nil {
+			for _, m := range markers {
+				x.Markers = append(x.Markers, nfoWriteMarker{
+					Type:  m.Type,
+					Start: strconv.FormatFloat(float64(m.StartTicks)/1e7, 'f', 3, 64),
+					End:   strconv.FormatFloat(float64(m.EndTicks)/1e7, 'f', 3, 64),
+				})
+			}
+		}
 	}
 	data, err := xml.MarshalIndent(x, "", "  ")
 	if err != nil {

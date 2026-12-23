@@ -527,6 +527,11 @@ func (s *server) itemImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		// Link image mode: art lives at the remote URL.
+		http.Redirect(w, r, path, http.StatusFound)
+		return
+	}
 	maxWidth, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
 	if maxWidth > 0 {
 		format := r.URL.Query().Get("format")

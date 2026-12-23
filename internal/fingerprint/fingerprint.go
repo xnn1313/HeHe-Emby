@@ -13,27 +13,28 @@ import (
 	"strings"
 
 	"hehe-emby/internal/library"
+	"hehe-emby/internal/settings"
+	"hehe-emby/internal/store"
 )
 
 const (
 	sampleRate   = 8000
 	windowSecs   = 0.5
 	windowSize   = sampleRate / 2 // samples per window
-	introScanSec = 600            // scan first 10 minutes for intro
-	creditsScan  = 360            // scan last 6 minutes for credits
 	minCommonWin = 10             // at least 5s of common audio
 )
 
 type Service struct {
-	lib *library.Service
-	log *slog.Logger
+	holder *store.Holder
+	lib    *library.Service
+	log    *slog.Logger
 }
 
-func NewService(lib *library.Service, log *slog.Logger) *Service {
+func NewService(h *store.Holder, lib *library.Service, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{lib: lib, log: log}
+	return &Service{holder: h, lib: lib, log: log}
 }
 
 func Available() bool {
@@ -135,6 +136,15 @@ func (s *Service) detectSeason(seasonID int64, manual bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Batch-3 global gates: markersEnabled off stops all detection;
+	// pauseMarkers stops automatic claiming (manual admin action
+	// still runs, like the batch-2 markerDetection gate).
+	if !settings.Bool(s.holder, "markersEnabled") {
+		return 0, fmt.Errorf("markers disabled globally (markersEnabled)")
+	}
+	if !manual && settings.Paused(s.holder, "pauseMarkers") {
+		return 0, fmt.Errorf("marker detection paused (pauseMarkers)")
+	}
 	// Batch-2 marker gates: detection only enters the queue when the
 	// library enables markers and fingerprint detection.
 	if lib, err := s.lib.GetLibrary(season.LibraryID); err == nil {
@@ -142,12 +152,21 @@ func (s *Service) detectSeason(seasonID int64, manual bool) (int, error) {
 			return 0, fmt.Errorf("marker detection disabled for this library (options.markersEnabled/markerDetection)")
 		}
 	}
+	detectCredits := settings.Bool(s.holder, "markerDetectCredits")
+	detectStrm := settings.Bool(s.holder, "markerDetectStrm")
+	introMin := float64(settings.Int(s.holder, "markerIntroMinSec"))
+	introMax := float64(settings.Int(s.holder, "markerIntroMaxSec"))
+	introScanPct := float64(settings.Int(s.holder, "markerIntroScanPercent")) / 100
+	introScanMax := float64(settings.Int(s.holder, "markerIntroScanMaxSec"))
+	creditsScanPct := float64(settings.Int(s.holder, "markerCreditsScanPercent")) / 100
+	creditsScanMax := float64(settings.Int(s.holder, "markerCreditsScanMaxSec"))
 	type epInfo struct {
-		id     int64
-		path   string
-		dur    float64
-		intro  []uint32
-		credit []uint32
+		id        int64
+		path      string
+		dur       float64
+		intro     []uint32
+		credit    []uint32
+		credStart float64
 	}
 	eps := []epInfo{}
 	for _, ch := range season.Children {
@@ -160,24 +179,36 @@ func (s *Service) detectSeason(seasonID int64, manual bool) (int, error) {
 		}
 		path := detail.Files[0].Path
 		if detail.Files[0].IsStrm {
-			continue
+			if !detectStrm || detail.Files[0].StrmTarget == "" {
+				continue
+			}
+			path = detail.Files[0].StrmTarget
 		}
 		dur, err := duration(path)
 		if err != nil || dur < 60 {
 			continue
 		}
-		introFP, err := fingerprint(path, 0, math.Min(introScanSec, dur))
+		release := settings.FFmpegAcquire(s.holder)
+		introWindow := math.Min(introScanMax, math.Min(dur*introScanPct, dur))
+		introFP, err := fingerprint(path, 0, introWindow)
 		if err != nil {
+			release()
 			s.log.Warn("fingerprint intro failed", "path", path, "err", err)
 			continue
 		}
-		credStart := math.Max(0, dur-creditsScan)
-		credFP, err := fingerprint(path, credStart, dur-credStart)
-		if err != nil {
-			s.log.Warn("fingerprint credits failed", "path", path, "err", err)
-			continue
+		var credFP []uint32
+		credWindow := math.Min(creditsScanMax, dur*creditsScanPct)
+		credStart := math.Max(0, dur-credWindow)
+		if detectCredits {
+			credFP, err = fingerprint(path, credStart, dur-credStart)
+			if err != nil {
+				release()
+				s.log.Warn("fingerprint credits failed", "path", path, "err", err)
+				continue
+			}
 		}
-		eps = append(eps, epInfo{id: ch.ID, path: path, dur: dur, intro: introFP, credit: credFP})
+		release()
+		eps = append(eps, epInfo{id: ch.ID, path: path, dur: dur, intro: introFP, credit: credFP, credStart: credStart})
 	}
 	if len(eps) < 2 {
 		return 0, fmt.Errorf("need at least 2 episodes with audio")
@@ -191,12 +222,13 @@ func (s *Service) detectSeason(seasonID int64, manual bool) (int, error) {
 		if a, _, l := longestCommon(ref.intro, ep.intro); l >= minCommonWin {
 			start := float64(a) * windowSecs
 			end := float64(a+l) * windowSecs
-			s.lib.SetMarker(ep.id, library.Marker{Type: "intro", StartTicks: int64(start * 1e7), EndTicks: int64(end * 1e7)})
-			changed = true
+			if end-start >= introMin && end-start <= introMax {
+				s.lib.SetMarker(ep.id, library.Marker{Type: "intro", StartTicks: int64(start * 1e7), EndTicks: int64(end * 1e7)})
+				changed = true
+			}
 		}
 		if a, _, l := longestCommon(ref.credit, ep.credit); l >= minCommonWin {
-			credStart := math.Max(0, ep.dur-creditsScan)
-			start := credStart + float64(a)*windowSecs
+			start := ep.credStart + float64(a)*windowSecs
 			s.lib.SetMarker(ep.id, library.Marker{Type: "credits", StartTicks: int64(start * 1e7), EndTicks: int64(ep.dur * 1e7)})
 			changed = true
 		}
@@ -209,13 +241,14 @@ func (s *Service) detectSeason(seasonID int64, manual bool) (int, error) {
 		_ = a
 		start := float64(b) * windowSecs
 		end := float64(b+l) * windowSecs
-		s.lib.SetMarker(ref.id, library.Marker{Type: "intro", StartTicks: int64(start * 1e7), EndTicks: int64(end * 1e7)})
-		marked++
+		if end-start >= introMin && end-start <= introMax {
+			s.lib.SetMarker(ref.id, library.Marker{Type: "intro", StartTicks: int64(start * 1e7), EndTicks: int64(end * 1e7)})
+			marked++
+		}
 	}
 	if a, b, l := longestCommon(eps[1].credit, ref.credit); l >= minCommonWin {
 		_ = a
-		credStart := math.Max(0, ref.dur-creditsScan)
-		start := credStart + float64(b)*windowSecs
+		start := ref.credStart + float64(b)*windowSecs
 		s.lib.SetMarker(ref.id, library.Marker{Type: "credits", StartTicks: int64(start * 1e7), EndTicks: int64(ref.dur * 1e7)})
 	}
 	return marked, nil

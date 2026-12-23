@@ -226,6 +226,7 @@ func TestBatch4cEpisodeBackfill(t *testing.T) {
 	})
 	img := func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("\xff\xd8\xff\xe0fake")) }
 	mux.HandleFunc("/w780/", img)
+	mux.HandleFunc("/original/", img)
 	fakeProvider(t, mux)
 	svc, lib, _ := setupScrape(t)
 

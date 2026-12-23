@@ -879,6 +879,10 @@ func (s *server) embyPersonImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		http.Redirect(w, r, path, http.StatusFound)
+		return
+	}
 	if _, err := os.Stat(path); err != nil {
 		http.NotFound(w, r)
 		return
@@ -987,7 +991,7 @@ func (s *server) embyFavoritePlayedList(favorite bool) http.HandlerFunc {
 		}
 		items := []map[string]any{}
 		for _, sum := range summaries {
-			items = append(items, embySummaryDTO(sum))
+			items = append(items, s.embySummaryDTO(sum))
 		}
 		applyDTOOptions(items, r, currentUser(r))
 		writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": total, "StartIndex": lq.Offset})

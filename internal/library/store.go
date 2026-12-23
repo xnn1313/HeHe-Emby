@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"hehe-emby/internal/settings"
 	"hehe-emby/internal/store"
 )
 
@@ -824,6 +825,9 @@ func (s *Service) PeopleListFilteredVisible(libraryID int64, search string, prov
 	}
 	where := []string{"p.hidden = 0"}
 	args := []any{}
+	if settings.Bool(s.store, "hidePeopleWithoutImage") {
+		where = append(where, "p.image_path <> ''")
+	}
 	if libraryID > 0 {
 		where = append(where, "EXISTS (SELECT 1 FROM item_people ip JOIN items i ON i.id = ip.item_id WHERE ip.person_id = p.id AND i.library_id = ?)")
 		args = append(args, libraryID)
@@ -975,7 +979,11 @@ func (s *Service) GetItem(id, userID int64) (*ItemDetail, error) {
 		}
 		irows.Close()
 	}
-	prows, err := s.db().Query(`SELECT p.id, p.name, ip.role, ip.character_name, p.tmdb_id, p.imdb_id, p.provider_ids, p.image_path, p.birthday, p.deathday, p.place_of_birth FROM item_people ip JOIN people p ON p.id = ip.person_id WHERE ip.item_id = ? AND p.hidden = 0 ORDER BY ip.sort_order`, id)
+	hideNoImage := 0
+	if settings.Bool(s.store, "hidePeopleWithoutImage") {
+		hideNoImage = 1
+	}
+	prows, err := s.db().Query(`SELECT p.id, p.name, ip.role, ip.character_name, p.tmdb_id, p.imdb_id, p.provider_ids, p.image_path, p.birthday, p.deathday, p.place_of_birth FROM item_people ip JOIN people p ON p.id = ip.person_id WHERE ip.item_id = ? AND p.hidden = 0 AND (? = 0 OR p.image_path <> '') ORDER BY ip.sort_order`, id, hideNoImage)
 	if err == nil {
 		for prows.Next() {
 			var p Person
@@ -1269,6 +1277,9 @@ func (s *Service) SearchHintsVisible(query string, limit int, visible []int64, r
 	items, _, err := s.ListItems(ListQuery{Search: query, Limit: limit, VisibleLibraryIDs: visible, RestrictLibraries: restricted})
 	if err != nil {
 		return nil, nil, err
+	}
+	if settings.Bool(s.store, "hidePeopleInSearch") {
+		return items, []Person{}, nil
 	}
 	people, _, perr := s.PeopleListVisible(0, query, limit, 0, visible, restricted)
 	if perr != nil {

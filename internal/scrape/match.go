@@ -1,10 +1,11 @@
 package scrape
 
 import (
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"hehe-emby/internal/settings"
 )
 
 // Match confidence (batch 4c).
@@ -39,13 +40,12 @@ const (
 
 	SettingWorkers = "scrape_workers"
 	DefaultWorkers = 4
-	maxWorkers     = 16
+	maxWorkers     = 64
 )
 
 // MatchThreshold returns the configured confidence threshold in (0,1].
 func (s *Service) MatchThreshold() float64 {
-	v, _ := s.holder.Get().GetSetting(SettingMatchThreshold)
-	if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f > 0 && f <= 1 {
+	if f := settings.Float(s.holder, "matchThreshold"); f > 0 && f <= 1 {
 		return f
 	}
 	return DefaultMatchThreshold
@@ -54,8 +54,7 @@ func (s *Service) MatchThreshold() float64 {
 // Workers returns the configured scrape worker-pool size, clamped to
 // [1, maxWorkers].
 func (s *Service) Workers() int {
-	v, _ := s.holder.Get().GetSetting(SettingWorkers)
-	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+	if n := settings.Int(s.holder, "scrapeConcurrency"); n > 0 {
 		if n > maxWorkers {
 			return maxWorkers
 		}

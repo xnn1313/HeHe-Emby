@@ -1075,14 +1075,15 @@ function libOptionsHTML(o,eff){
   const followHelp=(f,base)=>base+'留空跟随全局'+(eff[f]?'，当前生效 '+eff[f]:'')+'。';
   const group=(title,open,inner)=>`<details class="opt-group"${open?' open':''}><summary>${esc(title)}</summary><div class="opt-body">${inner}</div></details>`;
   return group('刮削',true,
-      optSelect('metadataMode','元数据模式','normal 正常刮削并可写回；readonly 只读，不向媒体目录写 NFO/图片。',o.metadataMode,[['normal','正常（normal）'],['readonly','只读（readonly）']])+
+      optSelect('metadataMode','元数据模式','normal 正常刮削并可写回；readonly 只读（不写媒体目录，仍联网刮削）。',o.metadataMode,[['normal','正常（normal）'],['readonly','只读（不写媒体目录，仍联网刮削）']])+
       optText('metadataPlugins','元数据插件（逗号分隔）','按填写顺序依次调用，顺序即优先级。未生效：插件暂无补空字段接口，先存配置。',optListText(o.metadataPlugins),'如 plugin-a, plugin-b')+
       optSwitch('retryExternalEpisodeTitles','重试外部集标题','开启后，对之前没拿到外部集标题的集在后续扫描时重试。',!!o.retryExternalEpisodeTitles)+
       optSelect('refreshScan','刷新扫描方式','手动/定时刷新时用哪种扫描：快速只查变化，全量逐个核对，不扫描则跳过。',o.refreshScan,[['quick','快速（quick）'],['full','全量（full）'],['none','不扫描（none）']]))
     +group('STRM',false,
       optSwitch('strictScan','严格扫描','开启后更严格地核对 STRM 文件变化，慢一些但更准。',!!o.strictScan)+
       optSwitch('preserveStrmMediaInfo','保留 STRM 媒体信息','开启后重扫不覆盖已探测到的 STRM 媒体信息（码率/分辨率等）。',!!o.preserveStrmMediaInfo)+
-      optSwitch('hideStrmUrl','隐藏 STRM 地址','开启后接口与客户端不暴露 STRM 的真实 URL。',!!o.hideStrmUrl)+
+      optSwitch('hideStrmUrl','隐藏 STRM 地址','开启后接口与客户端不暴露 STRM 的真实 URL。',!!o.hideStrmUrl,"document.getElementById('opt-hideStrmUrl-warn').style.display=this.checked?'none':'block'")+
+      `<div class="warn-note" id="opt-hideStrmUrl-warn" style="display:${o.hideStrmUrl?'none':'block'}">风险：关闭隐藏后，STRM 真实直链会暴露给所有能看这个库的用户，拿到链接的人可绕过服务器直接拉流、转发甚至公开，源站也可能因此封号/限流。除非确有客户端兼容需要，建议保持开启。</div>`+
       optSwitch('allowStrmRelay','允许 STRM 中转','开启后播放可经服务器中转 STRM 流（占服务器带宽）；关闭则客户端直连源站。',!!o.allowStrmRelay))
     +group('语言',false,
       optText('titleLanguage','标题语言',followHelp('titleLanguage','条目标题使用的语言，如 zh-CN、en-US。'),o.titleLanguage,followPh('titleLanguage'))+
@@ -1436,7 +1437,7 @@ async function libEditDlg(id){
     <label>名称</label><input id="lb-name" value="${esc(l.name)}" aria-label="媒体库名称">
     <div class="form-grid">
       <div><label>类型</label><select id="lb-type" onchange="document.getElementById('lb-dyn').style.display=this.value==='dynamic'?'block':'none';document.getElementById('lb-paths-wrap').style.display=this.value==='dynamic'?'none':'block'"><option value="movie" ${l.type==='movie'?'selected':''}>电影</option><option value="series" ${l.type==='series'?'selected':''}>剧集</option><option value="mixed" ${l.type==='mixed'?'selected':''}>混合</option><option value="dynamic" ${l.type==='dynamic'?'selected':''}>动态（按规则组库）</option></select></div>
-      <div><label>模式</label><select id="lb-mode"><option value="normal" ${l.mode==='normal'?'selected':''}>正常（可写 NFO）</option><option value="readonly" ${l.mode==='readonly'?'selected':''}>只读（不写媒体目录）</option></select></div>
+      <div><label>模式</label><select id="lb-mode"><option value="normal" ${l.mode==='normal'?'selected':''}>正常（可写 NFO）</option><option value="readonly" ${l.mode==='readonly'?'selected':''}>只读（不写媒体目录，仍联网刮削）</option></select></div>
       <div class="full"><label>刮削语言（留空用全局）</label><input id="lb-lang" value="${esc(l.scrape_language||'')}" placeholder="如 zh-CN、en-US"></div>
       <div class="full" id="lb-paths-wrap" style="display:${l.type==='dynamic'?'none':'block'}"><label>路径（每行一个，容器内路径）</label><textarea id="lb-paths">${esc((l.paths||[]).join('\n'))}</textarea>
       <button class="btn secondary sm" style="margin-top:6px" onclick="dirPicker()">浏览目录…</button><div id="dirpick"></div></div>
@@ -1501,46 +1502,202 @@ async function saveLib(id){
   }
 }
 async function admMetadata(c){
-  c.innerHTML=`${pageHead('元数据','刮削和评分源的密钥只存服务器，页面不回显明文。')}
-    <h3>TMDB 刮削</h3><div class="card"><div class="form-grid">
-      <div class="full"><label>API Key（v3 密钥或 v4 令牌）</label><input id="sc-key" placeholder="留空不改"></div>
-      <div><label>语言</label><input id="sc-lang" placeholder="zh-CN"></div>
-      <div><label>ffprobe</label><select id="sc-ff"><option value="true">启用</option><option value="false">停用</option></select></div>
-      <div><label>API 反代地址（可空）</label><input id="sc-base" placeholder="https://…"></div>
-      <div><label>图片反代地址（可空）</label><input id="sc-imgbase" placeholder="https://…"></div>
-      <div><label>匹配置信度阈值（0–1，默认 0.6；低于此不自动刮削，待手动识别）</label><input id="sc-threshold" type="number" min="0.05" max="1" step="0.05"></div>
-      <div><label>刮削并发数（1–16，默认 4）</label><input id="sc-workers" type="number" min="1" max="16" step="1"></div>
-    </div><div class="row" style="margin-top:12px"><button class="btn" onclick="saveScrape()">保存</button><span id="sc-note" class="tiny muted"></span></div></div>
-    <h3>评分源（豆瓣 / MDBList）</h3><div class="card"><div class="form-grid">
-      <div><label>豆瓣评分</label><select id="rt-douban"><option value="1">启用</option><option value="0">停用</option></select></div>
-      <div><label>MDBList API Key</label><input id="rt-mdb" placeholder="留空不改"></div>
-    </div><div class="row" style="margin-top:12px"><button class="btn" onclick="saveRatingsCfg()">保存</button><span id="rt-note" class="tiny muted"></span></div></div>
-    <h3>封面字体</h3><div class="card"><div class="form-grid">
-      <div class="full"><label>字体下载地址（TTF，封面文字用；留空不下载）</label><input id="cv-font" placeholder="https://…/font.ttf"></div>
-    </div><div class="row" style="margin-top:12px"><button class="btn" onclick="saveCoverCfg()">保存</button></div></div>
-    <h3>人物管理</h3><div class="card" id="people-list"><div class="empty">加载中…</div></div>`;
-  try{
-    const j=await api('/api/admin/settings/scrape');
-    $('#sc-lang').value=j.tmdb_language||'zh-CN';
-    $('#sc-ff').value=j.ffprobe_enabled?'true':'false';
-    $('#sc-base').value=j.tmdb_base_url||'';
-    $('#sc-imgbase').value=j.tmdb_image_base||'';
-    $('#sc-threshold').value=j.scrape_match_threshold??0.6;
-    $('#sc-workers').value=j.scrape_workers??4;
-    $('#sc-note').textContent=(j.tmdb_api_key_set?'Key 已设置（'+(j.tmdb_api_key_masked||'')+'）':'Key 未设置')+(j.ffprobe_present?'':' · 本机未检测到 ffprobe');
-    if(j.tmdb_api_key_set)$('#sc-key').placeholder='已设置，留空不改';
-    const rt=await api('/api/admin/settings/ratings');
-    $('#rt-douban').value=rt.douban_enabled?'1':'0';
-    $('#rt-note').textContent=rt.mdblist_api_key_set?'MDBList Key 已设置（'+(rt.mdblist_api_key||'')+'）':'MDBList Key 未设置';
-    const cv=await api('/api/admin/settings/cover');
-    $('#cv-font').value=cv.font_url||'';
-  }catch(e){toast(e.message)}
-  loadPeople();
+  c.innerHTML=`${pageHead('刮削','状态、设置、未匹配与探测失败都在这里；密钥只存服务器，页面只回尾 4 位。')}
+    <div class="dlg-tabs" role="tablist" aria-label="刮削">
+      <button class="dlg-tab on" data-mtab="status" role="tab" aria-selected="true" onclick="metaTab('status')">状态</button>
+      <button class="dlg-tab" data-mtab="settings" role="tab" aria-selected="false" onclick="metaTab('settings')">设置</button>
+      <button class="dlg-tab" data-mtab="unmatched" role="tab" aria-selected="false" onclick="metaTab('unmatched')">未匹配</button>
+      <button class="dlg-tab" data-mtab="probe" role="tab" aria-selected="false" onclick="metaTab('probe')">探测失败</button>
+    </div>
+    <div id="mt-panel-status" role="tabpanel"><div class="empty">加载中…</div></div>
+    <div id="mt-panel-settings" role="tabpanel" style="display:none"><div class="empty">加载中…</div></div>
+    <div id="mt-panel-unmatched" role="tabpanel" style="display:none"><div class="empty">加载中…</div></div>
+    <div id="mt-panel-probe" role="tabpanel" style="display:none"><div class="empty">加载中…</div></div>`;
+  window._metaTab='status';
+  loadMetaStatus();
 }
-async function saveScrape(){
-  const body={tmdb_language:$('#sc-lang').value,ffprobe_enabled:$('#sc-ff').value==='true',tmdb_base_url:$('#sc-base').value,tmdb_image_base:$('#sc-imgbase').value,scrape_match_threshold:parseFloat($('#sc-threshold').value)||0.6,scrape_workers:parseInt($('#sc-workers').value)||4};
-  const k=$('#sc-key').value;if(k)body.tmdb_api_key=k;
-  try{await api('/api/admin/settings/scrape',{method:'POST',body:JSON.stringify(body)});toast('已保存')}catch(e){toast(e.message)}
+function metaTab(name){
+  window._metaTab=name;
+  document.querySelectorAll('[data-mtab]').forEach(t=>{
+    const on=t.dataset.mtab===name;
+    t.classList.toggle('on',on);t.setAttribute('aria-selected',on?'true':'false');
+  });
+  ['status','settings','unmatched','probe'].forEach(n=>{
+    const p=document.getElementById('mt-panel-'+n);
+    if(p)p.style.display=n===name?'block':'none';
+  });
+  if(name==='status')loadMetaStatus();
+  if(name==='settings'&&!window._metaSchema)loadMetaSettings();
+  if(name==='unmatched')loadMetaUnmatched();
+  if(name==='probe')loadMetaProbeFailures();
+}
+function metaStat(k,v,d){return `<div class="stat-card"><div class="top"><span class="k">${k}</span></div><div class="v num">${v}</div><div class="d">${d||''}</div></div>`}
+async function loadMetaStatus(){
+  const el=document.getElementById('mt-panel-status');if(!el)return;
+  try{
+    const j=await api('/api/admin/scrape/status');
+    const q=j.queues||{},r=j.rates||{},b=j.strm_breaker||{},p=j.paused||{};
+    const rate=v=>(v===null||v===undefined)?'暂无数据':(Math.round(v*10)/10)+' /分钟';
+    const breakerTxt=b.state==='closed'?'正常（closed）':(b.state==='open'?'熔断中（open）':'半开试探（half-open）');
+    const usage=(j.usage||[]).slice(0,14);
+    const pauseRow=(key,label)=>`<div class="switch-row"><span>${label}</span><label class="switch"><input type="checkbox" ${p[key]?'checked':''} onchange="metaPause('${key}',this.checked)"><span class="track"></span><span class="thumb"></span></label></div>`;
+    el.innerHTML=`<div class="stat-grid">
+      ${metaStat('待刮削',(q.scrape_pending??'-'),`退避等待 ${q.scrape_waiting_backoff??'-'} · 新集补刮 ${q.episode_backfill??'-'}`)}
+      ${metaStat('未匹配',(q.unmatched??'-'),`低置信度待识别 ${q.needs_review??'-'} · 已匹配 ${q.matched??'-'}`)}
+      ${metaStat('待探测',(q.probe_pending??'-'),`STRM 待探测 ${q.strm_pending??'-'} · 探测中 ${q.probe_running??0}`)}
+      ${metaStat('探测失败',(q.probe_failed??'-'),q.probe_failed?'去「探测失败」页重试或清除':'没有失败记录')}
+      ${metaStat('刮削速率',rate(r.scrape_per_minute),`运行中 ${q.scrape_running??0} · 排队 ${q.scrape_queued??0}`)}
+      ${metaStat('探测速率',rate(r.probe_per_minute),`ffprobe ${j.tools&&j.tools.ffprobe_available?'可用':'未检测到'} · ffmpeg ${j.tools&&j.tools.ffmpeg_available?'可用':'未检测到'}`)}
+      ${metaStat('STRM 熔断',breakerTxt,`连续失败 ${b.consecutive_failures??0} / 阈值 ${b.threshold??'-'}${b.cooldown_remaining_s!=null?' · 冷却剩 '+b.cooldown_remaining_s+' 秒':''}`)}
+      ${metaStat('片头片尾',(q.markers_items??'-')+' 项已标记',q.markers_pending===null?'待检测队列未单独统计':'待检测 '+q.markers_pending)}
+      ${metaStat('当前版本',esc(j.version||'-'),'刮削状态接口实时数据')}
+    </div>
+    <h3>暂停开关</h3><div class="card">
+      ${pauseRow('scrapePaused','暂停刮削（停领取新任务，进行中的跑完）')}
+      ${pauseRow('pauseProbe','暂停探测（含 STRM）')}
+      ${pauseRow('pauseMarkers','暂停片头片尾自动检测')}
+      ${pauseRow('pauseJobs','暂停计划任务（到点不启动）')}
+      ${pauseRow('pauseToolRefresh','暂停工具刷新（评分批量刷新等）')}
+    </div>
+    <h3>外部调用用量（provider + 天）</h3><div class="card">${usage.length?`<table><tr><th>来源</th><th>日期</th><th>次数</th></tr>${usage.map(u=>`<tr><td>${esc(u.provider)}</td><td>${esc(u.day)}</td><td class="num">${u.count}</td></tr>`).join('')}</table>`:'<span class="muted small">暂无用量记录（刮削/评分外呼后出现）</span>'}</div>
+    <div class="row" style="margin-top:12px"><button class="btn secondary sm" onclick="loadMetaStatus()">刷新状态</button></div>`;
+  }catch(e){el.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+async function metaPause(key,on){
+  try{
+    await api('/api/admin/settings/scrape-schema',{method:'PUT',body:JSON.stringify({[key]:on})});
+    toast(on?'已暂停':'已恢复');loadMetaStatus();
+  }catch(e){toast(e.message);loadMetaStatus()}
+}
+async function loadMetaSettings(){
+  const el=document.getElementById('mt-panel-settings');if(!el)return;
+  try{
+    const j=await api('/api/admin/settings/scrape-schema');
+    window._metaSchema=j;
+    const byGroup={};
+    (j.fields||[]).forEach(f=>{(byGroup[f.group]=byGroup[f.group]||[]).push(f)});
+    let html='<p class="muted small">即时项保存后下一轮领取即生效（1 分钟内）；标「重启生效」的改完显示待生效，重启后才用新值。置灰项是子系统还没实现、只存配置不假装生效。</p>';
+    (j.groups||[]).forEach(g=>{
+      const fs=byGroup[g.key]||[];if(!fs.length)return;
+      html+=`<details class="opt-group" ${g.key==='language'||g.key==='refresh'?'open':''}><summary>${esc(g.label)}</summary><div style="padding:4px 14px 14px"><div class="form-grid">`
+        +fs.map(metaFieldHTML).join('')+'</div></div></details>';
+    });
+    html+=`<div class="row" style="margin-top:14px"><button class="btn" onclick="saveMetaSettings()">保存设置</button><span class="tiny muted">只提交改动过的字段；密钥留空不改</span></div>
+      <h3>人物管理</h3><div class="card" id="people-list"><div class="empty">加载中…</div></div>`;
+    el.innerHTML=html;
+    loadPeople();
+  }catch(e){el.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+function metaFieldHTML(f){
+  const dis=f.effective?'':'disabled';
+  const badges=(f.apply==='restart'?'<span class="badge warn">重启生效</span>':'<span class="badge">即时生效</span>')
+    +(f.pendingRestart?' <span class="badge warn">待生效（已改未重启）</span>':'')
+    +(f.effective?'':' <span class="badge warn">'+esc(f.reason||'未生效')+'</span>');
+  const help=f.help?`<div class="tiny muted">${esc(f.help)}</div>`:'';
+  const id='mf-'+f.key;
+  let input='';
+  if(f.type==='bool'){
+    input=`<label class="switch"><input type="checkbox" id="${id}" data-mkey="${f.key}" ${f.value?'checked':''} ${dis}><span class="track"></span><span class="thumb"></span></label>`;
+    return `<div class="switch-row" style="border-bottom:0;padding:8px 0"><span><label for="${id}">${esc(f.label)}</label> ${badges}${help}</span>${input}</div>`;
+  }else if(f.type==='enum'){
+    input=`<select id="${id}" data-mkey="${f.key}" ${dis}>${(f.options||[]).map(o=>`<option value="${esc(o)}" ${o===f.value?'selected':''}>${esc(o)}</option>`).join('')}</select>`;
+  }else if(f.type==='int'||f.type==='float'){
+    input=`<input id="${id}" data-mkey="${f.key}" type="number" value="${esc(f.value)}" ${f.min!=null?'min="'+f.min+'"':''} ${f.max!=null?'max="'+f.max+'"':''} step="${f.type==='float'?'0.05':'1'}" ${dis}>`;
+  }else if(f.type==='list'){
+    input=`<input id="${id}" data-mkey="${f.key}" value="${esc((f.value||[]).join(', '))}" placeholder="逗号分隔，顺序即优先级" ${dis}>`;
+  }else if(f.type==='secret'){
+    input=`<input id="${id}" data-mkey="${f.key}" type="password" autocomplete="off" placeholder="${f.set?'已设置（'+esc(f.value)+'），留空不改':'未设置'}" ${dis}>`;
+  }else{
+    input=`<input id="${id}" data-mkey="${f.key}" value="${esc(f.value??'')}" ${dis}>`;
+  }
+  return `<div><label for="${id}">${esc(f.label)} ${badges}</label>${input}${help}</div>`;
+}
+async function saveMetaSettings(){
+  const j=window._metaSchema;if(!j)return;
+  const patch={};
+  for(const f of (j.fields||[])){
+    if(!f.effective)continue;
+    const el=document.getElementById('mf-'+f.key);if(!el)continue;
+    let v;
+    if(f.type==='bool')v=el.checked;
+    else if(f.type==='int')v=parseInt(el.value,10);
+    else if(f.type==='float')v=parseFloat(el.value);
+    else if(f.type==='list')v=el.value.split(',').map(s=>s.trim()).filter(Boolean);
+    else v=el.value.trim();
+    if(f.type==='secret'){if(v)patch[f.key]=v;continue}
+    const cur=f.type==='list'?(f.value||[]):f.value;
+    if(JSON.stringify(v)!==JSON.stringify(cur))patch[f.key]=v;
+  }
+  if(!Object.keys(patch).length){toast('没有改动');return}
+  try{
+    window._metaSchema=await api('/api/admin/settings/scrape-schema',{method:'PUT',body:JSON.stringify(patch)});
+    toast('已保存');
+    const tab=window._metaTab;
+    window._metaSchema=null;
+    if(tab==='settings')loadMetaSettings();
+  }catch(e){
+    toast((e.field?e.field+'：':'')+e.message);
+  }
+}
+async function loadMetaUnmatched(){
+  const el=document.getElementById('mt-panel-unmatched');if(!el)return;
+  try{
+    const j=await api('/api/admin/scrape/unmatched?limit=100');
+    const items=j.items||[];
+    if(!items.length){el.innerHTML='<div class="empty">没有未匹配条目。</div>';return}
+    el.innerHTML=`<p class="muted small">共 ${j.total} 项未匹配。带候选的是低置信度待识别（置信度/退避保留），「用候选识别」直接按候选刮削；重试=清退避下次刮削再试，取消=丢弃候选并长退避。</p>
+    <div class="card" style="overflow-x:auto"><table><tr><th>条目</th><th>候选</th><th>置信度</th><th>尝试</th><th>下次重试</th><th></th></tr>
+    ${items.map(it=>`<tr>
+      <td>${esc(it.name)}<div class="tiny muted">${esc(it.library_name||'')} · ${esc(it.type)}${it.year?' · '+it.year:''}</div></td>
+      <td>${it.scrape_candidate_name?esc(it.scrape_candidate_name)+'<div class="tiny muted">TMDB '+esc(it.scrape_candidate_tmdb_id||'')+'</div>':'<span class="muted">无候选</span>'}</td>
+      <td class="num">${it.scrape_candidate_tmdb_id?Math.round((it.scrape_candidate_score||0)*100)+'%':'-'}</td>
+      <td class="num">${it.scrape_attempts||0}</td>
+      <td class="small">${it.scrape_next_retry_at?fmtTime(it.scrape_next_retry_at):'已到期'}</td>
+      <td class="row">${it.scrape_candidate_tmdb_id?`<button class="btn sm" onclick="pendingApply(${it.id},${parseInt(it.scrape_candidate_tmdb_id,10)||0})">用候选识别</button>`:''}
+      <button class="btn secondary sm" onclick="metaUnmatchedAction(${it.id},'retry')">重试</button>
+      <button class="btn secondary sm" onclick="metaUnmatchedAction(${it.id},'cancel')">取消</button></td></tr>`).join('')}
+    </table></div>`;
+  }catch(e){el.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+async function metaUnmatchedAction(id,action){
+  try{
+    await api('/api/admin/scrape/unmatched/'+id+'/'+action,{method:'POST'});
+    toast(action==='retry'?'已清除退避，下次刮削重试':'已取消候选');
+    loadMetaUnmatched();
+  }catch(e){toast(e.message)}
+}
+async function loadMetaProbeFailures(){
+  const el=document.getElementById('mt-panel-probe');if(!el)return;
+  try{
+    const j=await api('/api/admin/scrape/probe-failures?limit=100');
+    const items=j.items||[];
+    if(!items.length){el.innerHTML='<div class="empty">没有探测失败记录。</div>';return}
+    el.innerHTML=`<p class="muted small">共 ${j.total} 条探测失败（本地文件与 STRM 目标）。重试=立即再探一次，清除=删记录（文件仍无 mediainfo 时下次探测还会再报）。</p>
+    <div class="row" style="margin-bottom:10px"><button class="btn secondary sm" onclick="metaProbeClearAll()">清空全部</button></div>
+    <div class="card" style="overflow-x:auto"><table><tr><th>条目 / 路径</th><th>类型</th><th>错误</th><th>尝试</th><th>最近</th><th></th></tr>
+    ${items.map(it=>`<tr>
+      <td>${esc(it.item_name||'')}<div class="tiny muted" style="word-break:break-all">${esc(it.path)}</div></td>
+      <td>${it.is_strm?'STRM':'本地'}</td>
+      <td class="small" style="word-break:break-all">${esc(it.error)}</td>
+      <td class="num">${it.attempts}</td>
+      <td class="small">${fmtTime(it.last_at)}</td>
+      <td class="row"><button class="btn sm" onclick="metaProbeRetry(${it.file_id})">重试</button>
+      <button class="btn secondary sm" onclick="metaProbeClear(${it.file_id})">清除</button></td></tr>`).join('')}
+    </table></div>`;
+  }catch(e){el.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+async function metaProbeRetry(fileId){
+  try{
+    const j=await api('/api/admin/scrape/probe-failures/'+fileId+'/retry',{method:'POST'});
+    toast(j.ok?'探测成功':'探测仍失败');
+    loadMetaProbeFailures();
+  }catch(e){toast(e.message)}
+}
+async function metaProbeClear(fileId){
+  try{await api('/api/admin/scrape/probe-failures/'+fileId,{method:'DELETE'});toast('已清除');loadMetaProbeFailures()}catch(e){toast(e.message)}
+}
+async function metaProbeClearAll(){
+  try{const j=await api('/api/admin/scrape/probe-failures/clear',{method:'POST'});toast('已清空 '+(j.removed||0)+' 条');loadMetaProbeFailures()}catch(e){toast(e.message)}
 }
 async function loadPeople(){
   const el=$('#people-list');if(!el)return;

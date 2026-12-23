@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"hehe-emby/internal/library"
+	"hehe-emby/internal/settings"
 	"hehe-emby/internal/store"
 )
 
@@ -36,11 +37,17 @@ type Service struct {
 	log         *slog.Logger
 	now         func() time.Time // injectable clock (backoff tests)
 
-	statsMu sync.Mutex
-	queued  int
-	running int
-	done    int // cumulative since process start
-	failed  int // cumulative since process start
+	statsMu      sync.Mutex
+	queued       int
+	running      int
+	done         int // cumulative since process start
+	failed       int // cumulative since process start
+	probeRunning int
+
+	// Batch 3: STRM probe circuit breaker + completion rate windows.
+	breaker    *strmBreaker
+	scrapeRate *rateRing
+	probeRate  *rateRing
 
 	// personCache memoizes successful TMDB person-detail lookups
 	// (external ids + profile path) by TMDB person id for the process
@@ -65,19 +72,21 @@ func NewService(h *store.Holder, lib *library.Service, metadataDir string, log *
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{holder: h, lib: lib, metadataDir: metadataDir, log: log.With("module", "scrape"), now: time.Now}
+	svc := &Service{holder: h, lib: lib, metadataDir: metadataDir, log: log.With("module", "scrape"), now: time.Now}
+	svc.breaker = newStrmBreaker(svc.now)
+	svc.scrapeRate = &rateRing{now: svc.now}
+	svc.probeRate = &rateRing{now: svc.now}
+	return svc
 }
 
 // Configured reports whether a TMDB API key is set.
 func (s *Service) Configured() bool {
-	key, _ := s.holder.Get().GetSetting(SettingAPIKey)
-	return key != ""
+	return settings.Str(s.holder, "tmdbApiKey") != ""
 }
 
 // FFprobeEnabled reports the ffprobe toggle (default on when binary exists).
 func (s *Service) FFprobeEnabled() bool {
-	v, _ := s.holder.Get().GetSetting(SettingFFprobe)
-	return v != "0" && FFprobeAvailable()
+	return settings.Bool(s.holder, "ffprobeEnabled") && FFprobeAvailable()
 }
 
 func (s *Service) client() *Client {
@@ -90,18 +99,37 @@ func (s *Service) client() *Client {
 // as region, imageLanguage for artwork requests. The title language
 // is applied at apply time (see titleLanguageFor).
 func (s *Service) clientFor(libraryID int64) *Client {
-	st := s.holder.Get()
-	key, _ := st.GetSetting(SettingAPIKey)
-	lang, _ := st.GetSetting(SettingLanguage)
-	base, _ := st.GetSetting(SettingBaseURL)
-	imgBase, _ := st.GetSetting(SettingImageBase)
-	c := NewClientWithBases(key, lang, base, imgBase)
+	c := NewClientWithBases(
+		settings.Str(s.holder, "tmdbApiKey"),
+		settings.Str(s.holder, "language"),
+		settings.Str(s.holder, "tmdbApiUrl"),
+		settings.Str(s.holder, "tmdbImageUrl"),
+	)
+	c.holder = s.holder
+	c.includeAdult = settings.Bool(s.holder, "includeAdult")
+	if rate := settings.Int(s.holder, "tmdbRateLimit"); rate > 0 {
+		c.minInterval = 10 * time.Second / time.Duration(rate)
+	}
+	c.http = settings.HTTPClient(s.holder, 30*time.Second, "")
+	// Global defaults (batch 3); per-library options override below.
+	c.region = settings.Str(s.holder, "country")
+	c.imageLanguage = settings.Str(s.holder, "imageLanguage")
 	if libraryID > 0 {
 		if lib, err := s.lib.GetLibrary(libraryID); err == nil {
 			eff := lib.EffectiveOptions
 			c.language = eff.MetadataLanguage
-			c.region = eff.MetadataCountry
-			c.imageLanguage = eff.ImageLanguage
+			if eff.MetadataCountry != "" {
+				c.region = eff.MetadataCountry
+			}
+			// EffectiveOptions resolves imageLanguage follow -> the
+			// metadata language; a global imageLanguage only applies
+			// when the library did not pin its own (raw option empty
+			// or follow).
+			if lib.Options.ImageLanguage != "" && lib.Options.ImageLanguage != "follow" {
+				c.imageLanguage = eff.ImageLanguage
+			} else if c.imageLanguage == "" {
+				c.imageLanguage = eff.ImageLanguage
+			}
 		}
 	}
 	return c
@@ -111,14 +139,33 @@ func (s *Service) clientFor(libraryID int64) *Client {
 // when it differs from the metadata language ("" = same, no extra
 // fetch needed).
 func (s *Service) titleLanguageFor(libraryID int64, c *Client) string {
-	lib, err := s.lib.GetLibrary(libraryID)
-	if err != nil {
-		return ""
-	}
-	if tl := lib.EffectiveOptions.TitleLanguage; tl != "" && tl != c.language {
-		return tl
+	langs := s.titleLanguagesFor(libraryID, c)
+	if len(langs) > 0 {
+		return langs[0]
 	}
 	return ""
+}
+
+// titleLanguagesFor returns the ordered title languages to try when
+// they differ from the metadata language: library option first, then
+// the global titleLanguage, then the global titleLanguages list.
+func (s *Service) titleLanguagesFor(libraryID int64, c *Client) []string {
+	var out []string
+	seen := map[string]bool{c.language: true, "": true}
+	add := func(l string) {
+		if !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	if lib, err := s.lib.GetLibrary(libraryID); err == nil && lib.Options.TitleLanguage != "" {
+		add(lib.Options.TitleLanguage)
+	}
+	add(settings.Str(s.holder, "titleLanguage"))
+	for _, l := range settings.List(s.holder, "titleLanguages") {
+		add(l)
+	}
+	return out
 }
 
 // Result summarizes one item scrape.
@@ -314,12 +361,13 @@ func (s *Service) scrapeMovie(c *Client, detail *library.ItemDetail, force bool,
 	if err != nil {
 		return nil, err
 	}
-	if tl := s.titleLanguageFor(detail.LibraryID, c); tl != "" {
+	for _, tl := range s.titleLanguagesFor(detail.LibraryID, c) {
 		if td, err := c.withLanguage(tl).MovieDetails(tmdbID); err == nil && td.Title != "" {
 			md.Title = td.Title
+			break
 		}
 	}
-	poster, backdrop := s.preferTextless(c, "movie", tmdbID, md.PosterPath, md.BackdropPath)
+	poster, backdrops := s.fetchArtwork(c, "movie", tmdbID, md.PosterPath, md.BackdropPath)
 	data := library.ScrapeData{
 		Name:         md.Title,
 		OriginalName: md.OriginalTitle,
@@ -332,8 +380,13 @@ func (s *Service) scrapeMovie(c *Client, detail *library.ItemDetail, force bool,
 		Genres:       names(md.Genres),
 		Studios:      names(md.ProductionCompanies),
 		People:       s.people(c, md.Credits),
-		Images:       s.images(c, detail.ID, poster, backdrop),
 		Force:        force,
+	}
+	data.Images, data.ExtraImages = s.images(c, detail, poster, backdrops)
+	if len(data.Images) == 0 && settings.Bool(s.holder, "screenshotMovies") {
+		if shot := s.screenshotFallback(detail); shot != "" {
+			data.Images = map[string]string{"Primary": shot}
+		}
 	}
 	if err := s.lib.ApplyScrape(detail.ID, data); err != nil {
 		return nil, err
@@ -363,12 +416,13 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 	if err != nil {
 		return nil, err
 	}
-	if tl := s.titleLanguageFor(detail.LibraryID, c); tl != "" {
+	for _, tl := range s.titleLanguagesFor(detail.LibraryID, c) {
 		if xd, err := c.withLanguage(tl).TVDetails(tmdbID); err == nil && xd.Name != "" {
 			td.Name = xd.Name
+			break
 		}
 	}
-	poster, backdrop := s.preferTextless(c, "tv", tmdbID, td.PosterPath, td.BackdropPath)
+	poster, backdrops := s.fetchArtwork(c, "tv", tmdbID, td.PosterPath, td.BackdropPath)
 	data := library.ScrapeData{
 		Name:         td.Name,
 		OriginalName: td.OriginalName,
@@ -382,9 +436,9 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 		Genres:       names(td.Genres),
 		Studios:      names(td.Networks),
 		People:       s.people(c, td.Credits),
-		Images:       s.images(c, detail.ID, poster, backdrop),
 		Force:        force,
 	}
+	data.Images, data.ExtraImages = s.images(c, detail, poster, backdrops)
 	if err := s.lib.ApplyScrape(detail.ID, data); err != nil {
 		return nil, err
 	}
@@ -398,7 +452,8 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 			continue
 		}
 		if sd.PosterPath != "" {
-			imgs := s.images(c, season.ID, sd.PosterPath, "")
+			seasonDetail, _ := s.lib.GetItem(season.ID, 0)
+			imgs, _ := s.images(c, seasonDetail, sd.PosterPath, nil)
 			s.lib.ApplyScrape(season.ID, library.ScrapeData{Images: imgs, Force: force})
 		}
 		s.applySeasonEpisodes(c, detail, season, sd, false, force)
@@ -472,7 +527,8 @@ func (s *Service) backfillEpisodes(c *Client, detail *library.ItemDetail) (*Resu
 			return nil, err // caller records backoff on the series
 		}
 		if season.ScrapedAt == 0 && sd.PosterPath != "" {
-			imgs := s.images(c, season.ID, sd.PosterPath, "")
+			seasonDetail, _ := s.lib.GetItem(season.ID, 0)
+			imgs, _ := s.images(c, seasonDetail, sd.PosterPath, nil)
 			s.lib.ApplyScrape(season.ID, library.ScrapeData{Images: imgs})
 		}
 		u, m := s.applySeasonEpisodes(c, detail, season, sd, true, false)
@@ -581,72 +637,162 @@ func (s *Service) writeBackItem(itemID, libraryID int64) {
 	}
 }
 
-// preferTextless swaps in textless (no-language) poster/backdrop art when
-// TMDB has it; falls back to the detail paths on any failure.
-func (s *Service) preferTextless(c *Client, kind string, tmdbID int, poster, backdrop string) (string, string) {
+// fetchArtwork swaps in textless (no-language) poster art when TMDB
+// has it and collects up to maxBackdrops backdrop paths (textless
+// first, then best-voted). Falls back to the detail paths on failure.
+func (s *Service) fetchArtwork(c *Client, kind string, tmdbID int, poster, backdrop string) (string, []string) {
+	maxBackdrops := settings.Int(s.holder, "maxBackdrops")
 	imgs, err := c.Images(kind, tmdbID)
 	if err != nil {
-		return poster, backdrop
+		if backdrop != "" && maxBackdrops > 0 {
+			return poster, []string{backdrop}
+		}
+		return poster, nil
 	}
 	if p := PickTextless(imgs.Posters); p != "" {
 		poster = p
 	}
-	if b := PickTextless(imgs.Backdrops); b != "" {
-		backdrop = b
+	if maxBackdrops <= 0 {
+		return poster, nil
 	}
-	return poster, backdrop
+	sorted := append([]ImageInfo{}, imgs.Backdrops...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		ti := sorted[i].ISO639 == nil || *sorted[i].ISO639 == ""
+		tj := sorted[j].ISO639 == nil || *sorted[j].ISO639 == ""
+		if ti != tj {
+			return ti
+		}
+		return sorted[i].VoteAvg*100+float64(sorted[i].VoteCount) > sorted[j].VoteAvg*100+float64(sorted[j].VoteCount)
+	})
+	var backdrops []string
+	seen := map[string]bool{}
+	for _, b := range sorted {
+		if b.FilePath == "" || seen[b.FilePath] {
+			continue
+		}
+		seen[b.FilePath] = true
+		backdrops = append(backdrops, b.FilePath)
+		if len(backdrops) >= maxBackdrops {
+			break
+		}
+	}
+	if len(backdrops) == 0 && backdrop != "" {
+		backdrops = []string{backdrop}
+	}
+	return poster, backdrops
 }
 
-// episodeStill downloads the TMDB still for an episode, or screenshots the
-// file with ffmpeg when TMDB has none. Returns the local path ("" on failure).
+// episodeStill returns the episode thumb: TMDB still download
+// (downloadThumb) and/or ffmpeg screenshot (screenshotEpisodes),
+// ordered by screenshotReplaceWithTmdb. Link image mode stores the
+// remote still URL instead of downloading. Returns path/URL or "".
 func (s *Service) episodeStill(c *Client, epItem library.Item, ep Episode) string {
-	dir := filepath.Join(s.metadataDir, "items", strconv.FormatInt(epItem.ID, 10))
+	download := func() string {
+		if ep.StillPath == "" || !settings.Bool(s.holder, "downloadThumb") {
+			return ""
+		}
+		if settings.Str(s.holder, "imageMode") == "link" {
+			return c.ImageURL(ep.StillPath, s.imageSize())
+		}
+		dir := filepath.Join(s.metadataDir, "items", strconv.FormatInt(epItem.ID, 10))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return ""
+		}
+		dest := filepath.Join(dir, "still.jpg")
+		if err := c.DownloadImage(ep.StillPath, s.imageSize(), dest); err != nil {
+			s.log.Warn("still download failed", "item", epItem.ID, "err", err)
+			return ""
+		}
+		return dest
+	}
+	shot := func() string {
+		if !settings.Bool(s.holder, "screenshotEpisodes") {
+			return ""
+		}
+		detail, err := s.lib.GetItem(epItem.ID, 0)
+		if err != nil {
+			return ""
+		}
+		return s.screenshotFallback(detail)
+	}
+	if settings.Bool(s.holder, "screenshotReplaceWithTmdb") {
+		if v := download(); v != "" {
+			return v
+		}
+		return shot()
+	}
+	if v := shot(); v != "" {
+		return v
+	}
+	return download()
+}
+
+// imageSize is the configured TMDB image size segment.
+func (s *Service) imageSize() string {
+	if v := settings.Str(s.holder, "imageSize"); v != "" {
+		return v
+	}
+	return "original"
+}
+
+// screenshotFallback grabs one frame from the item's first file at
+// the configured position (screenshotSeconds, else
+// screenshotPercent of duration), scaled to screenshotMaxWidth.
+// STRM targets only when screenshotStrm is on.
+func (s *Service) screenshotFallback(detail *library.ItemDetail) string {
+	if detail == nil || len(detail.Files) == 0 || !FFmpegAvailable() {
+		return ""
+	}
+	f := detail.Files[0]
+	src := f.Path
+	if f.IsStrm {
+		if !settings.Bool(s.holder, "screenshotStrm") || f.StrmTarget == "" {
+			return ""
+		}
+		src = f.StrmTarget
+	}
+	dir := filepath.Join(s.metadataDir, "items", strconv.FormatInt(detail.ID, 10))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
 	dest := filepath.Join(dir, "still.jpg")
-	if ep.StillPath != "" {
-		if err := c.DownloadImage(ep.StillPath, "w780", dest); err == nil {
-			return dest
-		} else {
-			s.log.Warn("still download failed", "item", epItem.ID, "err", err)
-		}
-	}
-	// Screenshot fallback.
-	detail, err := s.lib.GetItem(epItem.ID, 0)
-	if err != nil || len(detail.Files) == 0 {
-		return ""
-	}
-	f := detail.Files[0]
-	if f.IsStrm {
-		return ""
-	}
 	// Probe first when duration is unknown so the seek lands inside.
-	if library.RuntimeTicks(f) == 0 && s.FFprobeEnabled() {
-		if raw, bitrate, err := ProbeFile(f.Path); err == nil {
+	if library.RuntimeTicks(f) == 0 && s.FFprobeEnabled() && !f.IsStrm {
+		if raw, bitrate, err := ProbeFileTimeout(f.Path, s.probeTimeout()); err == nil {
 			s.lib.SetFileMediainfo(f.ID, raw, bitrate)
 			f.MediainfoJSON = raw
 		}
 	}
 	at := 30.0
-	if rt := library.RuntimeTicks(f); rt > 0 {
+	if sec := settings.Int(s.holder, "screenshotSeconds"); sec > 0 {
+		at = float64(sec)
+	} else if rt := library.RuntimeTicks(f); rt > 0 {
 		dur := float64(rt) / 1e7
-		at = dur * 0.1
+		at = dur * float64(settings.Int(s.holder, "screenshotPercent")) / 100
 		if at < 1 {
 			at = dur * 0.5
-		}
-		if at > 120 {
-			at = 120
 		}
 		if at >= dur {
 			at = dur * 0.5
 		}
 	}
-	if err := Screenshot(f.Path, at, dest); err != nil {
-		s.log.Warn("screenshot failed", "item", epItem.ID, "err", err)
+	release := settings.FFmpegAcquire(s.holder)
+	err := ScreenshotScaled(src, at, dest, settings.Int(s.holder, "screenshotMaxWidth"))
+	release()
+	if err != nil {
+		s.log.Warn("screenshot failed", "item", detail.ID, "err", err)
 		return ""
 	}
 	return dest
+}
+
+// probeTimeout is the configured ffprobe timeout.
+func (s *Service) probeTimeout() time.Duration {
+	sec := settings.Int(s.holder, "probeTimeoutSec")
+	if sec <= 0 {
+		sec = 30
+	}
+	return time.Duration(sec) * time.Second
 }
 
 func names(in []Named) []string {
@@ -665,8 +811,8 @@ func names(in []Named) []string {
 func (s *Service) people(c *Client, credits Credits) []library.ScrapedPerson {
 	cast := append([]CastMember{}, credits.Cast...)
 	sort.Slice(cast, func(i, j int) bool { return cast[i].Order < cast[j].Order })
-	if len(cast) > maxCast {
-		cast = cast[:maxCast]
+	if limit := settings.Int(s.holder, "maxCast"); limit > 0 && len(cast) > limit {
+		cast = cast[:limit]
 	}
 	out := []library.ScrapedPerson{}
 	for _, m := range cast {
@@ -732,6 +878,9 @@ func (s *Service) enrichPerson(c *Client, tmdbID int, profilePath string) (map[s
 			birthday: known.Birthday, deathday: known.Deathday, placeOfBirth: known.PlaceOfBirth,
 		}
 	}
+	if !settings.Bool(s.holder, "peopleOnline") {
+		return ids, profilePath, personEnrichment{}
+	}
 	s.personMu.Lock()
 	cached, ok := s.personCache[tmdbID]
 	s.personMu.Unlock()
@@ -766,8 +915,11 @@ func (s *Service) enrichPerson(c *Client, tmdbID int, profilePath string) (map[s
 // id (people/<tmdb>.jpg, falling back to people/imdb-<id>.jpg), so
 // homonyms never share an avatar file and re-scrapes reuse it.
 func (s *Service) personImage(c *Client, ids map[string]string, profilePath string) string {
-	if profilePath == "" {
+	if profilePath == "" || !settings.Bool(s.holder, "peopleAuto") {
 		return ""
+	}
+	if settings.Str(s.holder, "imageMode") == "link" {
+		return c.ImageURL(profilePath, "w185")
 	}
 	key := ids["tmdb"]
 	if key == "" && ids["imdb"] != "" {
@@ -784,7 +936,10 @@ func (s *Service) personImage(c *Client, ids map[string]string, profilePath stri
 		}
 		return '-'
 	}, key)
-	dir := filepath.Join(s.metadataDir, "people")
+	dir := settings.Str(s.holder, "embyPeopleDir")
+	if dir == "" {
+		dir = filepath.Join(s.metadataDir, "people")
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
@@ -799,56 +954,162 @@ func (s *Service) personImage(c *Client, ids map[string]string, profilePath stri
 	return dest
 }
 
-// images downloads poster/backdrop for an item and returns local paths.
-func (s *Service) images(c *Client, itemID int64, posterPath, backdropPath string) map[string]string {
+// images materializes poster + backdrops for an item: download mode
+// fetches files (imageConcurrency parallel, metadataSave location),
+// link mode stores remote URLs. Returns primary images and extra
+// backdrops beyond the first.
+func (s *Service) images(c *Client, detail *library.ItemDetail, posterPath string, backdropPaths []string) (map[string]string, map[string][]string) {
 	out := map[string]string{}
-	dir := filepath.Join(s.metadataDir, "items", strconv.FormatInt(itemID, 10))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return out
+	var extra map[string][]string
+	if detail == nil {
+		return out, nil
 	}
+	type job struct {
+		typ, tmdbPath, fileName string
+		extra                   bool
+	}
+	var jobs []job
 	if posterPath != "" {
-		dest := filepath.Join(dir, "poster.jpg")
-		if err := c.DownloadImage(posterPath, "w780", dest); err != nil {
-			s.log.Warn("poster download failed", "item", itemID, "err", err)
-		} else {
-			out["Primary"] = dest
+		jobs = append(jobs, job{"Primary", posterPath, "poster.jpg", false})
+	}
+	for i, bp := range backdropPaths {
+		name := "backdrop.jpg"
+		if i > 0 {
+			name = "backdrop" + strconv.Itoa(i) + ".jpg"
+		}
+		jobs = append(jobs, job{"Backdrop", bp, name, i > 0})
+	}
+	if len(jobs) == 0 {
+		return out, nil
+	}
+	if settings.Str(s.holder, "imageMode") == "link" {
+		for _, j := range jobs {
+			u := c.ImageURL(j.tmdbPath, s.imageSize())
+			if j.extra {
+				if extra == nil {
+					extra = map[string][]string{}
+				}
+				extra[j.typ] = append(extra[j.typ], u)
+			} else {
+				out[j.typ] = u
+			}
+		}
+		return out, extra
+	}
+	dir := filepath.Join(s.metadataDir, "items", strconv.FormatInt(detail.ID, 10))
+	if settings.Str(s.holder, "metadataSave") == "media" && len(detail.Files) > 0 && !detail.Files[0].IsStrm {
+		if lib, err := s.lib.GetLibrary(detail.LibraryID); err == nil && lib.Mode == "normal" {
+			dir = filepath.Dir(detail.Files[0].Path)
 		}
 	}
-	if backdropPath != "" {
-		dest := filepath.Join(dir, "backdrop.jpg")
-		if err := c.DownloadImage(backdropPath, "w1280", dest); err != nil {
-			s.log.Warn("backdrop download failed", "item", itemID, "err", err)
-		} else {
-			out["Backdrop"] = dest
-		}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return out, nil
 	}
-	return out
+	conc := settings.Int(s.holder, "imageConcurrency")
+	if conc < 1 {
+		conc = 1
+	}
+	sem := make(chan struct{}, conc)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			dest := filepath.Join(dir, j.fileName)
+			if err := c.DownloadImage(j.tmdbPath, s.imageSize(), dest); err != nil {
+				s.log.Warn("image download failed", "item", detail.ID, "type", j.typ, "err", err)
+				return
+			}
+			mu.Lock()
+			if j.extra {
+				if extra == nil {
+					extra = map[string][]string{}
+				}
+				extra[j.typ] = append(extra[j.typ], dest)
+			} else {
+				out[j.typ] = dest
+			}
+			mu.Unlock()
+		}(j)
+	}
+	wg.Wait()
+	return out, extra
 }
 
-// probeFiles fills mediainfo for files that lack it (when ffprobe enabled).
+// probeFiles fills mediainfo for files that lack it (when ffprobe
+// enabled and probing not paused). STRM files go through the STRM
+// probe path when strmProbe is on.
 func (s *Service) probeFiles(files []library.ItemFile) {
-	if !s.FFprobeEnabled() {
+	if !s.FFprobeEnabled() || settings.Paused(s.holder, "pauseProbe") {
 		return
 	}
 	for _, f := range files {
-		if f.MediainfoJSON != "" || f.IsStrm {
+		if f.MediainfoJSON != "" {
+			continue
+		}
+		if f.IsStrm && !settings.Bool(s.holder, "strmProbe") {
 			continue
 		}
 		s.ProbeFile(f)
 	}
 }
 
-// ProbeFile probes one file and stores the result.
+// ProbeFile probes one file and stores the result. STRM files probe
+// their target URL through the circuit breaker with retries;
+// failures are recorded for the probe-failure list, successes clear
+// any prior record and run export/chapter-marker side effects.
 func (s *Service) ProbeFile(f library.ItemFile) bool {
-	raw, bitrate, err := ProbeFile(f.Path)
+	target := f.Path
+	if f.IsStrm {
+		if f.StrmTarget == "" {
+			return false
+		}
+		target = f.StrmTarget
+		if !s.breaker.admit() {
+			s.log.Info("strm probe skipped: breaker open", "path", f.Path)
+			return false
+		}
+	}
+	attempts := 1
+	if f.IsStrm {
+		attempts += settings.Int(s.holder, "strmProbeRetries")
+	}
+	var raw string
+	var bitrate int64
+	var err error
+	for i := 0; i < attempts; i++ {
+		raw, bitrate, err = ProbeFileTimeout(target, s.probeTimeout())
+		if err == nil {
+			break
+		}
+	}
+	s.probeRate.add()
 	if err != nil {
 		s.log.Warn("ffprobe failed", "path", f.Path, "err", err)
+		s.lib.RecordProbeFailure(f, err.Error())
+		if f.IsStrm {
+			s.breaker.record(false,
+				settings.Int(s.holder, "strmProbeBreakerThreshold"),
+				time.Duration(settings.Int(s.holder, "strmProbeBreakerCooldownMin"))*time.Minute)
+		}
 		return false
 	}
 	if err := s.lib.SetFileMediainfo(f.ID, raw, bitrate); err != nil {
 		s.log.Warn("store mediainfo failed", "path", f.Path, "err", err)
+		s.lib.RecordProbeFailure(f, err.Error())
 		return false
 	}
+	s.lib.ClearProbeFailure(f.ID)
+	if f.IsStrm {
+		s.breaker.record(true,
+			settings.Int(s.holder, "strmProbeBreakerThreshold"),
+			time.Duration(settings.Int(s.holder, "strmProbeBreakerCooldownMin"))*time.Minute)
+	}
+	s.exportMediainfo(f, raw)
+	s.markersFromChapters(f, raw)
 	return true
 }
 
@@ -879,86 +1140,180 @@ func (s *Service) Status(libraryID int64) (QueueStatus, error) {
 	}, nil
 }
 
-// ScrapeLibrary scrapes all due items of a library through a bounded
-// worker pool (setting scrape_workers, default 4), reporting progress.
-// Unmatched items inside their backoff window are not queued unless
-// force is set.
+// runPool feeds jobs to workers honoring a dynamic concurrency
+// limit and a pause switch, both re-read on every claim round:
+// raising concurrency or resuming takes effect within a round,
+// pausing stops new claims while in-flight work finishes. fn runs
+// per job; progress (when set) receives the completed count.
+func (s *Service) runPool(n int, concurrency func() int, paused func() bool, fn func(i int), progress func(done int)) {
+	if n == 0 {
+		return
+	}
+	var doneN atomic.Int64
+	var wg sync.WaitGroup
+	// Claim gate state, guarded so gate-check + claim + running++
+	// is atomic (the concurrency bound is never exceeded).
+	var claimMu sync.Mutex
+	next, running := 0, 0
+	workers := min(64, n)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				claimMu.Lock()
+				if next >= n {
+					claimMu.Unlock()
+					return
+				}
+				limit := concurrency()
+				if limit < 1 {
+					limit = 1
+				}
+				if paused() || running >= limit {
+					claimMu.Unlock()
+					time.Sleep(100 * time.Millisecond)
+					continue
+				}
+				i := next
+				next++
+				running++
+				claimMu.Unlock()
+				fn(i)
+				claimMu.Lock()
+				running--
+				claimMu.Unlock()
+				d := doneN.Add(1)
+				if progress != nil {
+					progress(int(d))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// ScrapeLibrary scrapes all due items of a library through the
+// dynamic worker pool (scrapeConcurrency, pause scrapePaused),
+// reporting progress. Unmatched items inside their backoff window
+// are not queued unless force is set.
 func (s *Service) ScrapeLibrary(libraryID int64, force bool, progress func(done, total, matched, failed int)) (matched, failed int, err error) {
 	items, err := s.lib.ItemsNeedingScrape(libraryID, force)
 	if err != nil {
 		return 0, 0, err
 	}
-	workers := min(s.Workers(), max(len(items), 1))
-	var doneN, matchedN, failedN atomic.Int64
+	var matchedN, failedN atomic.Int64
 	var progressMu sync.Mutex
 	s.statsMu.Lock()
 	s.queued += len(items)
 	s.statsMu.Unlock()
+	s.runPool(len(items),
+		func() int { return s.Workers() },
+		func() bool { return settings.Paused(s.holder, "scrapePaused") },
+		func(i int) {
+			it := items[i]
+			s.statsMu.Lock()
+			s.queued--
+			s.running++
+			s.statsMu.Unlock()
 
-	jobs := make(chan library.Item)
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for it := range jobs {
-				s.statsMu.Lock()
-				s.queued--
-				s.running++
-				s.statsMu.Unlock()
+			res, serr := s.ScrapeItem(it.ID, force)
+			s.scrapeRate.add()
 
-				res, serr := s.ScrapeItem(it.ID, force)
-
-				s.statsMu.Lock()
-				s.running--
-				if serr != nil {
-					s.failed++
-				} else {
-					s.done++
-				}
-				s.statsMu.Unlock()
-
-				if serr != nil {
-					failedN.Add(1)
-					s.log.Warn("scrape failed", "item", it.ID, "name", it.Name, "err", serr)
-				} else if res != nil && res.Matched {
-					matchedN.Add(1)
-				}
-				d := doneN.Add(1)
-				if progress != nil {
-					progressMu.Lock()
-					progress(int(d), len(items), int(matchedN.Load()), int(failedN.Load()))
-					progressMu.Unlock()
-				}
+			s.statsMu.Lock()
+			s.running--
+			if serr != nil {
+				s.failed++
+			} else {
+				s.done++
 			}
-		}()
-	}
-	for _, it := range items {
-		jobs <- it
-	}
-	close(jobs)
-	wg.Wait()
+			s.statsMu.Unlock()
+
+			if serr != nil {
+				failedN.Add(1)
+				s.log.Warn("scrape failed", "item", it.ID, "name", it.Name, "err", serr)
+			} else if res != nil && res.Matched {
+				matchedN.Add(1)
+			}
+		},
+		func(done int) {
+			if progress != nil {
+				progressMu.Lock()
+				progress(done, len(items), int(matchedN.Load()), int(failedN.Load()))
+				progressMu.Unlock()
+			}
+		})
 	return int(matchedN.Load()), int(failedN.Load()), nil
 }
 
-// ProbeLibrary probes all files of a library lacking mediainfo.
+// ProbeLibrary probes all files of a library lacking mediainfo:
+// local files at probeConcurrency, then STRM targets at
+// strmProbeConcurrency (when strmProbe is on), both gated by
+// pauseProbe. Breaker-skipped STRM files count as failed.
 func (s *Service) ProbeLibrary(libraryID int64, progress func(done, total, ok, failed int)) (ok, failed int, err error) {
 	if !FFprobeAvailable() {
 		return 0, 0, fmt.Errorf("ffprobe not found on PATH")
 	}
+	s.lib.PruneProbeFailures()
 	files, err := s.lib.FilesNeedingProbe(libraryID)
 	if err != nil {
 		return 0, 0, err
 	}
-	for i, f := range files {
-		if s.ProbeFile(f) {
-			ok++
-		} else {
-			failed++
-		}
-		if progress != nil {
-			progress(i+1, len(files), ok, failed)
+	var strmFiles []library.ItemFile
+	if settings.Bool(s.holder, "strmProbe") {
+		strmFiles, err = s.lib.StrmFilesNeedingProbe(libraryID)
+		if err != nil {
+			return 0, 0, err
 		}
 	}
-	return ok, failed, nil
+	total := len(files) + len(strmFiles)
+	var okN, failedN atomic.Int64
+	var progressMu sync.Mutex
+	report := func(done int) {
+		if progress != nil {
+			progressMu.Lock()
+			progress(done, total, int(okN.Load()), int(failedN.Load()))
+			progressMu.Unlock()
+		}
+	}
+	probeOne := func(f library.ItemFile) {
+		s.statsMu.Lock()
+		s.probeRunning++
+		s.statsMu.Unlock()
+		if s.ProbeFile(f) {
+			okN.Add(1)
+		} else {
+			failedN.Add(1)
+		}
+		s.statsMu.Lock()
+		s.probeRunning--
+		s.statsMu.Unlock()
+	}
+	s.runPool(len(files),
+		func() int { return settings.Int(s.holder, "probeConcurrency") },
+		func() bool { return settings.Paused(s.holder, "pauseProbe") },
+		func(i int) { probeOne(files[i]) }, report)
+	interval := time.Duration(settings.Int(s.holder, "strmProbeIntervalMs")) * time.Millisecond
+	var lastStartMu sync.Mutex
+	var lastStart time.Time
+	s.runPool(len(strmFiles),
+		func() int { return settings.Int(s.holder, "strmProbeConcurrency") },
+		func() bool { return settings.Paused(s.holder, "pauseProbe") },
+		func(i int) {
+			if interval > 0 {
+				lastStartMu.Lock()
+				wait := time.Until(lastStart.Add(interval))
+				lastStart = time.Now()
+				if wait > 0 {
+					lastStart = lastStart.Add(wait)
+				}
+				lastStartMu.Unlock()
+				if wait > 0 {
+					time.Sleep(wait)
+				}
+			}
+			probeOne(strmFiles[i])
+		},
+		func(done int) { report(len(files) + done) })
+	return int(okN.Load()), int(failedN.Load()), nil
 }

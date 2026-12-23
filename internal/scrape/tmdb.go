@@ -11,6 +11,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"hehe-emby/internal/settings"
+	"hehe-emby/internal/store"
 )
 
 // Client is a minimal TMDB API v3 client.
@@ -26,6 +29,11 @@ type Client struct {
 	imageLanguage string
 	http          *http.Client
 	lastReq       time.Time
+	// Batch 3: usage counting + rate limit + adult flag, wired by
+	// Service.clientFor (nil holder = no counting, legacy throttle).
+	holder       *store.Holder
+	minInterval  time.Duration
+	includeAdult bool
 }
 
 // withLanguage returns a copy of the client speaking another
@@ -70,10 +78,17 @@ func NewClientWithBases(apiKey, language, base, imageBase string) *Client {
 }
 
 func (c *Client) get(path string, params url.Values, out any) error {
-	if d := time.Since(c.lastReq); d < 250*time.Millisecond {
-		time.Sleep(250*time.Millisecond - d)
+	interval := c.minInterval
+	if interval <= 0 {
+		interval = 250 * time.Millisecond
+	}
+	if d := time.Since(c.lastReq); d < interval {
+		time.Sleep(interval - d)
 	}
 	c.lastReq = time.Now()
+	if c.holder != nil {
+		settings.RecordUsage(c.holder, "tmdb")
+	}
 	if params == nil {
 		params = url.Values{}
 	}
@@ -154,6 +169,9 @@ type searchResponse struct {
 // SearchMovie searches movies by title (+year when known).
 func (c *Client) SearchMovie(query string, year int) ([]SearchResult, error) {
 	p := url.Values{"query": {query}}
+	if c.includeAdult {
+		p.Set("include_adult", "true")
+	}
 	if year > 0 {
 		p.Set("year", fmt.Sprint(year))
 	}
@@ -167,6 +185,9 @@ func (c *Client) SearchMovie(query string, year int) ([]SearchResult, error) {
 // SearchTV searches TV shows by title (+year when known).
 func (c *Client) SearchTV(query string, year int) ([]SearchResult, error) {
 	p := url.Values{"query": {query}}
+	if c.includeAdult {
+		p.Set("include_adult", "true")
+	}
 	if year > 0 {
 		p.Set("first_air_date_year", fmt.Sprint(year))
 	}
@@ -389,12 +410,26 @@ func PickTextless(images []ImageInfo) string {
 	return best
 }
 
+// ImageURL builds the remote URL for a TMDB image path (link mode).
+func (c *Client) ImageURL(path, size string) string {
+	if path == "" {
+		return ""
+	}
+	if size == "" {
+		size = "original"
+	}
+	return c.imageBase + "/" + size + path
+}
+
 // DownloadImage downloads a TMDB image (e.g. size "w780") to dest.
 func (c *Client) DownloadImage(path, size, dest string) error {
 	if path == "" {
 		return fmt.Errorf("empty image path")
 	}
-	u := c.imageBase + "/" + size + path
+	u := c.ImageURL(path, size)
+	if c.holder != nil {
+		settings.RecordUsage(c.holder, "image")
+	}
 	resp, err := c.http.Get(u)
 	if err != nil {
 		return err
