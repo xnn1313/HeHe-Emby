@@ -11,9 +11,11 @@ import (
 
 // Subtitle is one external subtitle file beside a media file.
 type Subtitle struct {
-	Path     string `json:"path"`
-	Language string `json:"language,omitempty"`
-	Format   string `json:"format"` // srt | ass | ssa | vtt | sub
+	Path      string `json:"path"`
+	Language  string `json:"language,omitempty"`
+	Format    string `json:"format"` // srt | ass | ssa | vtt | sub
+	IsForced  bool   `json:"is_forced,omitempty"`
+	IsDefault bool   `json:"is_default,omitempty"`
 }
 
 var subtitleExts = map[string]bool{".srt": true, ".ass": true, ".ssa": true, ".vtt": true, ".sub": true}
@@ -40,11 +42,34 @@ func SubtitlesForFile(filePath string) []Subtitle {
 		if name == base {
 			out = append(out, Subtitle{Path: filepath.Join(dir, e.Name()), Format: ext[1:]})
 		} else if strings.HasPrefix(name, base+".") {
-			lang := strings.TrimPrefix(name, base+".")
-			out = append(out, Subtitle{Path: filepath.Join(dir, e.Name()), Language: lang, Format: ext[1:]})
+			// Suffix tokens: <lang>[.forced][.default] in any order.
+			sub := Subtitle{Path: filepath.Join(dir, e.Name()), Format: ext[1:]}
+			for _, tok := range strings.Split(strings.TrimPrefix(name, base+"."), ".") {
+				switch strings.ToLower(tok) {
+				case "forced":
+					sub.IsForced = true
+				case "default":
+					sub.IsDefault = true
+				default:
+					if sub.Language == "" {
+						sub.Language = NormalizeLanguage(tok)
+					}
+				}
+			}
+			out = append(out, sub)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	// Stable order (language, forced last, filename) so external subtitle
+	// indexes don't change across rescans/restarts/clients.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Language != out[j].Language {
+			return out[i].Language < out[j].Language
+		}
+		if out[i].IsForced != out[j].IsForced {
+			return !out[i].IsForced
+		}
+		return out[i].Path < out[j].Path
+	})
 	return out
 }
 
@@ -203,4 +228,41 @@ func isHTTPURL(s string) bool {
 // ContainerOf returns the file container (extension) for playback info.
 func ContainerOf(path string) string {
 	return strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+}
+
+// NormalizeLanguage maps common 2-letter codes to ISO 639-2 three-letter
+// codes Emby clients expect; already-3-letter codes pass through.
+func NormalizeLanguage(code string) string {
+	switch strings.ToLower(code) {
+	case "zh", "cn":
+		return "chi"
+	case "en":
+		return "eng"
+	case "ja", "jp":
+		return "jpn"
+	case "ko", "kr":
+		return "kor"
+	case "fr":
+		return "fra"
+	case "de":
+		return "deu"
+	case "es":
+		return "spa"
+	case "ru":
+		return "rus"
+	case "pt":
+		return "por"
+	case "it":
+		return "ita"
+	case "ar":
+		return "ara"
+	case "hi":
+		return "hin"
+	case "th":
+		return "tha"
+	case "vi":
+		return "vie"
+	default:
+		return strings.ToLower(code)
+	}
 }

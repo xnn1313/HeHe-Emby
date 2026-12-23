@@ -205,6 +205,7 @@ func (s *Service) scrapeMovie(c *Client, detail *library.ItemDetail, force bool,
 	poster, backdrop := s.preferTextless(c, "movie", tmdbID, md.PosterPath, md.BackdropPath)
 	data := library.ScrapeData{
 		Name:         md.Title,
+		OriginalName: md.OriginalTitle,
 		Overview:     md.Overview,
 		PremiereDate: md.ReleaseDate,
 		TmdbID:       strconv.Itoa(md.ID),
@@ -250,6 +251,7 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 	poster, backdrop := s.preferTextless(c, "tv", tmdbID, td.PosterPath, td.BackdropPath)
 	data := library.ScrapeData{
 		Name:         td.Name,
+		OriginalName: td.OriginalName,
 		Overview:     td.Overview,
 		PremiereDate: td.FirstAirDate,
 		TmdbID:       strconv.Itoa(td.ID),

@@ -27,6 +27,99 @@ type User struct {
 	Disabled      bool   `json:"disabled"`
 	MaxConcurrent int    `json:"max_concurrent"`
 	CreatedAt     int64  `json:"created_at"`
+	// Library permissions (batch 3). Admins bypass all of these.
+	EnableAllFolders         bool    `json:"enable_all_folders"`
+	EnabledFolderIDs         []int64 `json:"enabled_folder_ids"`
+	EnableMediaPlayback      bool    `json:"enable_media_playback"`
+	EnableContentDownloading bool    `json:"enable_content_downloading"`
+	EnableContentDeletion    bool    `json:"enable_content_deletion"`
+	UploadLimitMbps          int     `json:"upload_limit_mbps"` // 0 = unlimited
+	HidePlayedInLatest       bool    `json:"hide_played_in_latest"`
+	// APIKeyScope is set only for synthetic API-key users: "admin" or
+	// "readonly". Empty for real session users.
+	APIKeyScope string `json:"-"`
+}
+
+// CanAccessLibrary reports whether the user may see a library.
+// Admins (incl. admin API keys) see everything; readonly API keys keep
+// historical all-library browse access.
+func (u *User) CanAccessLibrary(libraryID int64) bool {
+	if u == nil {
+		return false
+	}
+	if u.IsAdmin || u.APIKeyScope != "" || u.EnableAllFolders {
+		return true
+	}
+	for _, id := range u.EnabledFolderIDs {
+		if id == libraryID {
+			return true
+		}
+	}
+	return false
+}
+
+// RestrictedLibraries returns (ids, restricted): restricted=false means
+// all libraries are visible and ids is meaningless.
+func (u *User) RestrictedLibraries() ([]int64, bool) {
+	if u == nil || u.IsAdmin || u.APIKeyScope != "" || u.EnableAllFolders {
+		return nil, false
+	}
+	return u.EnabledFolderIDs, true
+}
+
+// CanPlayback / CanDownload / CanDelete: admins bypass.
+func (u *User) CanPlayback() bool {
+	return u != nil && (u.IsAdmin || u.APIKeyScope != "" || u.EnableMediaPlayback)
+}
+func (u *User) CanDownload() bool {
+	return u != nil && (u.IsAdmin || u.EnableContentDownloading)
+}
+func (u *User) CanDelete() bool {
+	return u != nil && (u.IsAdmin || u.EnableContentDeletion)
+}
+
+const userCols = `id, name, is_admin, disabled, max_concurrent, created_at,
+	enable_all_folders, enable_media_playback, enable_content_downloading,
+	enable_content_deletion, upload_limit_mbps, hide_played_in_latest`
+
+// scanUserRow scans userCols (optionally prefixed columns still scan
+// positionally) into u.
+func scanUserRow(row interface{ Scan(...any) error }, u *User) error {
+	var isAdmin, disabled, allFolders, playback, download, deletion, hidePlayed int
+	if err := row.Scan(&u.ID, &u.Name, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt,
+		&allFolders, &playback, &download, &deletion, &u.UploadLimitMbps, &hidePlayed); err != nil {
+		return err
+	}
+	u.IsAdmin = isAdmin == 1
+	u.Disabled = disabled == 1
+	u.EnableAllFolders = allFolders == 1
+	u.EnableMediaPlayback = playback == 1
+	u.EnableContentDownloading = download == 1
+	u.EnableContentDeletion = deletion == 1
+	u.HidePlayedInLatest = hidePlayed == 1
+	if u.EnabledFolderIDs == nil {
+		u.EnabledFolderIDs = []int64{}
+	}
+	return nil
+}
+
+// loadEnabledFolders fills EnabledFolderIDs from user_libraries.
+func (s *Service) loadEnabledFolders(u *User) {
+	u.EnabledFolderIDs = []int64{}
+	if u.ID == 0 {
+		return
+	}
+	rows, err := s.st().DB.Query(`SELECT library_id FROM user_libraries WHERE user_id = ? ORDER BY library_id`, u.ID)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			u.EnabledFolderIDs = append(u.EnabledFolderIDs, id)
+		}
+	}
 }
 
 // Service implements setup/login/session/api-key operations.
@@ -169,8 +262,8 @@ func (s *Service) CreateFirstAdmin(username, password, ip, userAgent string) (st
 	}
 	os.Remove(s.setupCodePath)
 	s.setupCodeCache = ""
-	user := &User{ID: id, Name: username, IsAdmin: true, CreatedAt: now}
-	token, err := s.createSession(user.ID, ip, userAgent)
+	user := &User{ID: id, Name: username, IsAdmin: true, CreatedAt: now, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: true, EnableContentDeletion: true}
+	token, err := s.createSession(user.ID, ip, userAgent, "")
 	return token, user, err
 }
 
@@ -184,11 +277,21 @@ func (s *Service) CompleteSetup(code, username, password, ip, userAgent string) 
 
 // Login verifies credentials and returns a session token.
 func (s *Service) Login(username, password, ip, userAgent string) (string, *User, error) {
+	return s.LoginWithDevice(username, password, ip, userAgent, "")
+}
+
+// LoginWithDevice is Login with an Emby DeviceId: a re-login from the
+// same user+device reuses the existing token (Nova 0.17.89 alignment)
+// instead of minting a new session every time.
+func (s *Service) LoginWithDevice(username, password, ip, userAgent, deviceID string) (string, *User, error) {
 	var u User
 	var hash string
-	var isAdmin, disabled int
-	err := s.st().DB.QueryRow(`SELECT id, name, password_hash, is_admin, disabled, max_concurrent, created_at FROM users WHERE name = ?`,
-		strings.TrimSpace(username)).Scan(&u.ID, &u.Name, &hash, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt)
+	var isAdmin, disabled, allFolders, playback, download, deletion, hidePlayed int
+	err := s.st().DB.QueryRow(`SELECT id, name, password_hash, is_admin, disabled, max_concurrent, created_at,
+		enable_all_folders, enable_media_playback, enable_content_downloading, enable_content_deletion, upload_limit_mbps, hide_played_in_latest
+		FROM users WHERE name = ?`,
+		strings.TrimSpace(username)).Scan(&u.ID, &u.Name, &hash, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt,
+		&allFolders, &playback, &download, &deletion, &u.UploadLimitMbps, &hidePlayed)
 	if err == sql.ErrNoRows {
 		s.recordFailure(ip, username)
 		return "", nil, ErrBadCredentials
@@ -198,11 +301,17 @@ func (s *Service) Login(username, password, ip, userAgent string) (string, *User
 	}
 	u.IsAdmin = isAdmin == 1
 	u.Disabled = disabled == 1
+	u.EnableAllFolders = allFolders == 1
+	u.EnableMediaPlayback = playback == 1
+	u.EnableContentDownloading = download == 1
+	u.EnableContentDeletion = deletion == 1
+	u.HidePlayedInLatest = hidePlayed == 1
+	s.loadEnabledFolders(&u)
 	if u.Disabled || !VerifyPassword(password, hash) {
 		s.recordFailure(ip, username)
 		return "", nil, ErrBadCredentials
 	}
-	token, err := s.createSession(u.ID, ip, userAgent)
+	token, err := s.createSession(u.ID, ip, userAgent, deviceID)
 	return token, &u, err
 }
 
@@ -219,15 +328,29 @@ func (s *Service) RecentFailures(ip string, window time.Duration) (int, error) {
 	return n, err
 }
 
-func (s *Service) createSession(userID int64, ip, userAgent string) (string, error) {
-	token, err := RandomToken(32)
+func (s *Service) createSession(userID int64, ip, userAgent, deviceID string) (string, error) {
+	now := time.Now()
+	if deviceID != "" {
+		// Same user+device: reuse the live token if we can decrypt it.
+		var tokenHash, tokenEnc string
+		err := s.st().DB.QueryRow(`SELECT token_hash, token_enc FROM sessions
+			WHERE user_id = ? AND device_id = ? AND expires_at > ? AND token_enc <> ''
+			ORDER BY last_seen_at DESC LIMIT 1`, userID, deviceID, now.Unix()).Scan(&tokenHash, &tokenEnc)
+		if err == nil {
+			if token, derr := s.decryptToken(tokenEnc); derr == nil && hashToken(token) == tokenHash {
+				s.st().DB.Exec(`UPDATE sessions SET expires_at = ?, last_seen_at = ?, user_agent = ?, ip = ? WHERE token_hash = ?`,
+					now.Add(s.sessionTTL).Unix(), now.Unix(), userAgent, ip, tokenHash)
+				return token, nil
+			}
+		}
+	}
+	token, err := hexToken()
 	if err != nil {
 		return "", err
 	}
-	now := time.Now()
-	_, err = s.st().DB.Exec(`INSERT INTO sessions(token_hash, user_id, created_at, expires_at, last_seen_at, user_agent, ip)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		hashToken(token), userID, now.Unix(), now.Add(s.sessionTTL).Unix(), now.Unix(), userAgent, ip)
+	_, err = s.st().DB.Exec(`INSERT INTO sessions(token_hash, user_id, created_at, expires_at, last_seen_at, user_agent, ip, device_id, token_enc)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		hashToken(token), userID, now.Unix(), now.Add(s.sessionTTL).Unix(), now.Unix(), userAgent, ip, deviceID, s.encryptToken(token))
 	if err != nil {
 		return "", err
 	}
@@ -237,26 +360,30 @@ func (s *Service) createSession(userID int64, ip, userAgent string) (string, err
 // AuthenticateSession resolves a session token to its user.
 func (s *Service) AuthenticateSession(token string) (*User, error) {
 	var u User
-	var isAdmin, disabled int
 	var expires int64
-	err := s.st().DB.QueryRow(`SELECT u.id, u.name, u.is_admin, u.disabled, u.max_concurrent, u.created_at, s.expires_at
+	var hidePlayed int
+	err := s.st().DB.QueryRow(`SELECT u.id, u.name, u.is_admin, u.disabled, u.max_concurrent, u.created_at,
+		u.enable_all_folders, u.enable_media_playback, u.enable_content_downloading,
+		u.enable_content_deletion, u.upload_limit_mbps, u.hide_played_in_latest, s.expires_at
 		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
-		hashToken(token)).Scan(&u.ID, &u.Name, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt, &expires)
+		hashToken(token)).Scan(&u.ID, &u.Name, &u.IsAdmin, &u.Disabled, &u.MaxConcurrent, &u.CreatedAt,
+		&u.EnableAllFolders, &u.EnableMediaPlayback, &u.EnableContentDownloading,
+		&u.EnableContentDeletion, &u.UploadLimitMbps, &hidePlayed, &expires)
 	if err != nil {
 		return nil, err
 	}
-	if time.Now().Unix() > expires || disabled == 1 {
+	u.HidePlayedInLatest = hidePlayed == 1
+	if time.Now().Unix() > expires || u.Disabled {
 		return nil, ErrBadCredentials
 	}
-	u.IsAdmin = isAdmin == 1
-	u.Disabled = disabled == 1
+	s.loadEnabledFolders(&u)
 	s.st().DB.Exec(`UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`, time.Now().Unix(), hashToken(token))
 	return &u, nil
 }
 
 // ListUsers returns all users (without password hashes).
 func (s *Service) ListUsers() ([]User, error) {
-	rows, err := s.st().DB.Query(`SELECT id, name, is_admin, disabled, max_concurrent, created_at FROM users ORDER BY id`)
+	rows, err := s.st().DB.Query(`SELECT ` + userCols + ` FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -264,28 +391,28 @@ func (s *Service) ListUsers() ([]User, error) {
 	var out []User
 	for rows.Next() {
 		var u User
-		var isAdmin, disabled int
-		if err := rows.Scan(&u.ID, &u.Name, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt); err != nil {
+		if err := scanUserRow(rows, &u); err != nil {
 			return nil, err
 		}
-		u.IsAdmin = isAdmin == 1
-		u.Disabled = disabled == 1
 		out = append(out, u)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		s.loadEnabledFolders(&out[i])
+	}
+	return out, nil
 }
 
 // GetUser returns one user by id.
 func (s *Service) GetUser(id int64) (*User, error) {
 	var u User
-	var isAdmin, disabled int
-	err := s.st().DB.QueryRow(`SELECT id, name, is_admin, disabled, max_concurrent, created_at FROM users WHERE id = ?`, id).
-		Scan(&u.ID, &u.Name, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt)
-	if err != nil {
+	if err := scanUserRow(s.st().DB.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id), &u); err != nil {
 		return nil, err
 	}
-	u.IsAdmin = isAdmin == 1
-	u.Disabled = disabled == 1
+	s.loadEnabledFolders(&u)
 	return &u, nil
 }
 
@@ -300,30 +427,46 @@ type APIKey struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	Prefix     string `json:"prefix"`
+	Scope      string `json:"scope"` // admin | readonly
 	CreatedAt  int64  `json:"created_at"`
 	LastUsedAt int64  `json:"last_used_at"`
 }
 
-// CreateAPIKey creates an admin-level API key and returns the secret once.
-func (s *Service) CreateAPIKey(name string, createdBy int64) (string, *APIKey, error) {
-	secret, err := RandomToken(32)
+// API key scopes.
+const (
+	APIKeyScopeAdmin    = "admin"
+	APIKeyScopeReadonly = "readonly"
+)
+
+// CreateAPIKey creates an API key with the given scope ("admin" or
+// "readonly"; empty means admin, preserving the historical API default)
+// and returns the secret once.
+func (s *Service) CreateAPIKey(name string, createdBy int64, scope string) (string, *APIKey, error) {
+	if scope == "" {
+		scope = APIKeyScopeAdmin
+	}
+	if scope != APIKeyScopeAdmin && scope != APIKeyScopeReadonly {
+		return "", nil, fmt.Errorf("scope must be admin or readonly")
+	}
+	// 32-char lowercase hex, Emby/Nova API-key shape. Existing
+	// hehe_-prefixed keys keep authenticating via their hash.
+	full, err := hexToken()
 	if err != nil {
 		return "", nil, err
 	}
-	full := "hehe_" + secret
-	prefix := full[:12]
+	prefix := full[:8]
 	now := time.Now().Unix()
-	id, err := s.st().DB.Insert(`INSERT INTO api_keys(name, key_hash, key_prefix, created_by, created_at) VALUES (?, ?, ?, ?, ?)`,
-		name, hashToken(full), prefix, createdBy, now)
+	id, err := s.st().DB.Insert(`INSERT INTO api_keys(name, key_hash, key_prefix, scope, created_by, created_at, key_enc) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		name, hashToken(full), prefix, scope, createdBy, now, s.encryptToken(full))
 	if err != nil {
 		return "", nil, err
 	}
-	return full, &APIKey{ID: id, Name: name, Prefix: prefix, CreatedAt: now}, nil
+	return full, &APIKey{ID: id, Name: name, Prefix: prefix, Scope: scope, CreatedAt: now}, nil
 }
 
 // ListAPIKeys returns all API keys without secrets.
 func (s *Service) ListAPIKeys() ([]APIKey, error) {
-	rows, err := s.st().DB.Query(`SELECT id, name, key_prefix, created_at, last_used_at FROM api_keys ORDER BY id`)
+	rows, err := s.st().DB.Query(`SELECT id, name, key_prefix, scope, created_at, last_used_at FROM api_keys ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -331,8 +474,39 @@ func (s *Service) ListAPIKeys() ([]APIKey, error) {
 	out := []APIKey{}
 	for rows.Next() {
 		var k APIKey
-		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.CreatedAt, &k.LastUsedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.Scope, &k.CreatedAt, &k.LastUsedAt); err != nil {
 			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// APIKeyWithSecret is an API key plus its decrypted secret (admin
+// GET /emby/Auth/Keys). Secret is empty for keys created before the
+// encrypted copy existed.
+type APIKeyWithSecret struct {
+	APIKey
+	Secret string
+}
+
+// ListAPIKeysWithSecret returns keys with decrypted secrets (admin only
+// at the web layer).
+func (s *Service) ListAPIKeysWithSecret() ([]APIKeyWithSecret, error) {
+	rows, err := s.st().DB.Query(`SELECT id, name, key_prefix, scope, created_at, last_used_at, key_enc FROM api_keys ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []APIKeyWithSecret{}
+	for rows.Next() {
+		var k APIKeyWithSecret
+		var enc string
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.Scope, &k.CreatedAt, &k.LastUsedAt, &enc); err != nil {
+			return nil, err
+		}
+		if secret, err := s.decryptToken(enc); err == nil {
+			k.Secret = secret
 		}
 		out = append(out, k)
 	}
@@ -345,15 +519,19 @@ func (s *Service) DeleteAPIKey(id int64) error {
 	return err
 }
 
-// AuthenticateAPIKey checks a presented API key.
-func (s *Service) AuthenticateAPIKey(full string) bool {
+// AuthenticateAPIKey checks a presented API key and returns its scope.
+func (s *Service) AuthenticateAPIKey(full string) (string, bool) {
 	var id int64
-	err := s.st().DB.QueryRow(`SELECT id FROM api_keys WHERE key_hash = ?`, hashToken(full)).Scan(&id)
+	var scope string
+	err := s.st().DB.QueryRow(`SELECT id, scope FROM api_keys WHERE key_hash = ?`, hashToken(full)).Scan(&id, &scope)
 	if err != nil {
-		return false
+		return "", false
 	}
 	s.st().DB.Exec(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`, time.Now().Unix(), id)
-	return true
+	if scope != APIKeyScopeReadonly {
+		scope = APIKeyScopeAdmin
+	}
+	return scope, true
 }
 
 func hashToken(token string) string {

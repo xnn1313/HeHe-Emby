@@ -73,7 +73,7 @@ func NewHandler(d Deps) http.Handler {
 	s := &server{deps: d, log: d.Logs.Logger("web"),
 		scanning: map[string]bool{}, scanTimers: map[string]*time.Timer{},
 		scrapeJobs: map[string]*scrapeJob{},
-		rateMode:   "reject", trustProxy: true}
+		rateMode:   "reject", trustProxy: false}
 	if s.deps.PlayState == nil {
 		s.deps.PlayState = playstate.New()
 	}
@@ -163,7 +163,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/libraries/{id}/scan-status", s.requireAuth(s.scanStatus))
 	mux.HandleFunc("GET /api/libraries/{id}/items", s.requireAuth(s.listItems))
 	mux.HandleFunc("GET /api/items/{id}", s.requireAuth(s.getItem))
-	mux.HandleFunc("DELETE /api/items/{id}", s.requireAdmin(s.deleteItem))
+	mux.HandleFunc("DELETE /api/items/{id}", s.requireAuth(s.deleteItem)) // CanDelete checked in handler
 	mux.HandleFunc("POST /api/items/{id}/scrape", s.requireAdmin(s.scrapeItem))
 	mux.HandleFunc("POST /api/items/{id}/lock", s.requireAdmin(s.lockItem))
 	mux.HandleFunc("POST /api/items/{id}/identify/search", s.requireAdmin(s.identifySearch))
@@ -207,22 +207,87 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /emby/Users/{id}/PlayedItems/{itemId}", s.requireAuth(func(w http.ResponseWriter, r *http.Request) { s.embyMarkPlayed(w, r, false) }))
 	mux.HandleFunc("POST /emby/Users/{id}/FavoriteItems/{itemId}", s.requireAuth(func(w http.ResponseWriter, r *http.Request) { s.embyMarkFavorite(w, r, true) }))
 	mux.HandleFunc("DELETE /emby/Users/{id}/FavoriteItems/{itemId}", s.requireAuth(func(w http.ResponseWriter, r *http.Request) { s.embyMarkFavorite(w, r, false) }))
+	mux.HandleFunc("GET /emby/Items/Counts", s.requireAuth(s.embyItemCounts))
+	mux.HandleFunc("GET /emby/Shows/NextUp", s.requireAuth(s.embyNextUp))
+	mux.HandleFunc("GET /emby/Shows/{id}/Seasons", s.requireAuth(s.embyShowSeasons))
+	mux.HandleFunc("GET /emby/Shows/{id}/Episodes", s.requireAuth(s.embyShowEpisodes))
 	mux.HandleFunc("GET /emby/Items/{id}", s.requireAuth(s.embyItemDetail))
-	mux.HandleFunc("DELETE /emby/Items/{id}", s.requireAdmin(s.embyDeleteItem))
+	mux.HandleFunc("DELETE /emby/Items/{id}", s.requireAuth(s.embyDeleteItem)) // CanDelete checked in handler
 	mux.HandleFunc("GET /emby/Items/{id}/Images/{type}", s.requireAuth(s.itemImage))
 	mux.HandleFunc("POST /emby/Items/{id}/PlaybackInfo", s.requireAuth(s.embyPlaybackInfo))
+	mux.HandleFunc("GET /emby/Items/{id}/PlaybackInfo", s.requireAuth(s.embyPlaybackInfo))
+	mux.HandleFunc("GET /emby/Users/{userId}/Items/{itemId}/PlaybackInfo", s.requireAuth(s.embyPlaybackInfo))
+	mux.HandleFunc("POST /emby/Users/{userId}/Items/{itemId}/PlaybackInfo", s.requireAuth(s.embyPlaybackInfo))
 	mux.HandleFunc("POST /emby/Items/{id}/SyncMediaInfo", s.requireAdmin(s.syncMediaInfo))
 	mux.HandleFunc("GET /emby/Videos/{id}/{file}", s.requireAuth(s.embyStream))
-	mux.HandleFunc("GET /emby/Videos/{id}/{msid}/Subtitles/{idx}/{file}", s.requireAuth(s.embySubtitle))
+	// Defensive stream aliases: DirectStreamUrl is /Videos/... (no
+	// /emby prefix, Nova form); clients may prepend their base path
+	// (/emby/emby/Videos/...) or use it verbatim at root.
+	for _, base := range []string{"", "/emby/emby"} {
+		mux.HandleFunc("GET "+base+"/Videos/{id}/{file}", s.requireAuth(s.embyStream))
+		mux.HandleFunc("GET "+base+"/videos/{id}/{file}", s.requireAuth(s.embyStream))
+	}
+	// Subtitle routes are anonymous GET/HEAD (Emby 4.10.3.0 alignment,
+	// Nova 0.17.90/91): player kernels fetch them without headers. A
+	// presented-but-invalid token still gets 401 (see optionalAuth).
+	// {file} covers Stream.srt, Infuse's empty-format Stream. and bare
+	// Stream; the legacy spelling inserts a start-ticks segment
+	// (Subtitles/{index}/0/Stream.srt). Both /Videos and /Items
+	// prefixes are registered, plus lowercase videos for VidHub.
+	for _, base := range []string{"/emby", "", "/emby/emby"} {
+		for _, prefix := range []string{"Videos", "videos", "Items", "items"} {
+			mux.HandleFunc("GET "+base+"/"+prefix+"/{id}/{msid}/Subtitles/{idx}/{file}", s.optionalAuth(s.embySubtitle))
+			mux.HandleFunc("GET "+base+"/"+prefix+"/{id}/{msid}/Subtitles/{idx}/{subidx}/{file}", s.optionalAuth(s.embySubtitle))
+		}
+	}
+	// Some clients (VidHub) build lowercase stream URLs.
+	mux.HandleFunc("GET /emby/videos/{id}/{file}", s.requireAuth(s.embyStream))
+	mux.HandleFunc("GET /emby/Users/{id}/Items/Latest", s.requireAuth(s.embyLatestItems))
+	mux.HandleFunc("GET /emby/Items/Latest", s.requireAuth(s.embyLatestItems))
+	mux.HandleFunc("GET /emby/Items/{id}/Similar", s.requireAuth(s.embySimilarItems))
 	mux.HandleFunc("POST /emby/Sessions/Playing", s.requireAuth(func(w http.ResponseWriter, r *http.Request) { s.embySessionReport(w, r, 1) }))
 	mux.HandleFunc("POST /emby/Sessions/Playing/Progress", s.requireAuth(func(w http.ResponseWriter, r *http.Request) { s.embySessionReport(w, r, 0) }))
 	mux.HandleFunc("POST /emby/Sessions/Playing/Stopped", s.requireAuth(func(w http.ResponseWriter, r *http.Request) { s.embySessionReport(w, r, 2) }))
+
+	// Batch 2 protocol alignment routes.
+	mux.HandleFunc("GET /emby/Items", s.requireAuth(s.embyItems))
+	mux.HandleFunc("GET /emby/UserViews", s.requireAuth(s.embyViews))
+	mux.HandleFunc("GET /emby/Users/{id}/UserViews", s.requireAuth(s.embyViews))
+	mux.HandleFunc("GET /emby/Search/Hints", s.requireAuth(s.embySearchHints))
+	mux.HandleFunc("GET /emby/Users/Public", s.embyUsersPublic)
+	mux.HandleFunc("GET /emby/System/Ping", s.embySystemPing)
+	mux.HandleFunc("POST /emby/System/Ping", s.embySystemPing)
+	mux.HandleFunc("GET /emby/DisplayPreferences/{id}", s.requireAuth(s.embyDisplayPreferences))
+	mux.HandleFunc("POST /emby/DisplayPreferences/{id}", s.requireAuth(s.embyDisplayPreferences))
+	mux.HandleFunc("GET /emby/Branding/Configuration", s.embyBrandingConfiguration)
+	mux.HandleFunc("GET /emby/Branding/Css", s.embyBrandingCss)
+	mux.HandleFunc("GET /emby/Sessions", s.requireAuth(s.embySessions))
+	mux.HandleFunc("POST /emby/Sessions/Capabilities", s.requireAuth(s.embySessionsCapabilities))
+	mux.HandleFunc("POST /emby/Sessions/Capabilities/Full", s.requireAuth(s.embySessionsCapabilities))
+	mux.HandleFunc("GET /emby/Genres", s.requireAuth(s.embyTagList("genre", "Genre")))
+	mux.HandleFunc("GET /emby/Studios", s.requireAuth(s.embyTagList("studio", "Studio")))
+	mux.HandleFunc("GET /emby/Persons", s.requireAuth(s.embyPersons))
+	mux.HandleFunc("GET /emby/Persons/{id}", s.requireAuth(s.embyPersonDetail))
+	mux.HandleFunc("POST /emby/Users/{id}/Items/{itemId}/UserData", s.requireAuth(s.embyUserDataWrite))
+	mux.HandleFunc("DELETE /emby/Users/{id}/Items/{itemId}/UserData", s.requireAuth(s.embyUserDataWrite))
+	mux.HandleFunc("GET /emby/Library/VirtualFolders", s.requireAdmin(s.embyVirtualFolders))
+	mux.HandleFunc("POST /emby/Library/Refresh", s.requireAdmin(s.embyLibraryRefresh))
+	mux.HandleFunc("GET /emby/System/Configuration", s.requireAdmin(s.embySystemConfiguration))
+	mux.HandleFunc("GET /emby/Items/{id}/Images/{type}/{index}", s.requireAuth(s.itemImage))
+	mux.HandleFunc("GET /emby/Persons/{id}/Images/{type}", s.requireAuth(s.embyPersonImage))
+	mux.HandleFunc("GET /emby/Auth/Keys", s.requireAdmin(s.embyAuthKeys))
+	mux.HandleFunc("GET /emby/Plugins", s.requireAdmin(s.embyPlugins))
+	mux.HandleFunc("GET /emby/ScheduledTasks", s.requireAdmin(s.embyScheduledTasks))
+	mux.HandleFunc("POST /emby/Auth/Keys", s.requireAdmin(s.embyAuthKeysCreate))
+	mux.HandleFunc("DELETE /emby/Auth/Keys/{id}", s.requireAdmin(s.embyAuthKeysDelete))
+	mux.HandleFunc("GET /emby/Users/{id}/FavoriteItems", s.requireAuth(s.embyFavoritePlayedList(true)))
+	mux.HandleFunc("GET /emby/Users/{id}/PlayedItems", s.requireAuth(s.embyFavoritePlayedList(false)))
 
 	emby := &embyapi.Handler{ServerName: d.ServerName, Version: d.Version, Unhandled: d.Unhandled}
 	mux.Handle("/emby/", emby)
 	mux.Handle("/System/Info/Public", emby)
 
-	return s.rateLimit(mux)
+	return s.rateLimit(embyCaseInsensitive(mux))
 }
 
 type server struct {
@@ -281,9 +346,11 @@ func (s *server) refreshRateSettings() {
 	} else {
 		s.rateMode = "reject"
 	}
-	if v, _ := st.GetSetting(notify.SettingTrustProxy); v == "0" {
-		s.trustProxy = false
-	} else {
+	// Default OFF: X-Forwarded-For is only honored when the admin has
+	// explicitly enabled proxy trust (direct exposure + trusted XFF
+	// would let anyone spoof IPs past rate limits / login lockout).
+	s.trustProxy = false
+	if v, _ := st.GetSetting(notify.SettingTrustProxy); v == "1" {
 		s.trustProxy = true
 	}
 }
@@ -475,14 +542,15 @@ func (s *server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name string `json:"name"`
+		Name  string `json:"name"`
+		Scope string `json:"scope"` // admin | readonly; empty = admin (historical default)
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	var by int64
 	if u := currentUser(r); u != nil {
 		by = u.ID
 	}
-	secret, key, err := s.deps.Auth.CreateAPIKey(req.Name, by)
+	secret, key, err := s.deps.Auth.CreateAPIKey(req.Name, by, req.Scope)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -552,15 +620,74 @@ func (s *server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "login required"})
 			return
 		}
+		// Readonly API keys may browse/stream but not mutate. PlaybackInfo
+		// is a POST that only reads, so it stays allowed.
+		if user.APIKeyScope == auth.APIKeyScopeReadonly &&
+			r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			!strings.HasSuffix(r.URL.Path, "/PlaybackInfo") {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "readonly api key"})
+			return
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), userCtxKey, user)))
 	}
 }
 
-func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+// optionalAuth serves anonymous requests (subtitle routes) but rejects
+// a presented credential that does not validate, so a stale/invalid
+// token surfaces as 401 instead of silently downgrading to anonymous.
+// A valid credential among several presented (e.g. repeated api_key)
+// still authenticates. The session cookie alone does not count as a
+// presented token here.
+func (s *server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if key := apiKeyFrom(r); key != "" && s.deps.Auth.AuthenticateAPIKey(key) {
+		if !hasPresentedCredential(r) {
 			next(w, r)
 			return
+		}
+		user, ok := s.authenticate(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), userCtxKey, user)))
+	}
+}
+
+// hasPresentedCredential reports whether the request carries a token or
+// api_key in a header or query parameter (cookie excluded).
+func hasPresentedCredential(r *http.Request) bool {
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") && strings.TrimSpace(strings.TrimPrefix(h, "Bearer ")) != "" {
+		return true
+	}
+	if h := r.Header.Get("Authorization"); strings.Contains(h, "Token=") {
+		part := h[strings.Index(h, "Token=")+len("Token="):]
+		part = strings.Trim(part, ` "`)
+		if i := strings.IndexAny(part, `",`); i >= 0 {
+			part = part[:i]
+		}
+		if part != "" {
+			return true
+		}
+	}
+	if r.Header.Get("X-Emby-Token") != "" || r.Header.Get("X-HeHe-Api-Key") != "" {
+		return true
+	}
+	for _, t := range r.URL.Query()["api_key"] {
+		if t != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		for _, key := range credentialCandidates(r) {
+			if scope, ok := s.deps.Auth.AuthenticateAPIKey(key); ok && scope == auth.APIKeyScopeAdmin {
+				next(w, r.WithContext(context.WithValue(r.Context(), userCtxKey,
+					&auth.User{ID: 0, Name: "api-key", IsAdmin: true, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: true, EnableContentDeletion: true})))
+				return
+			}
 		}
 		user, ok := s.authenticate(r)
 		if !ok {
@@ -576,19 +703,38 @@ func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *server) authenticate(r *http.Request) (*auth.User, bool) {
-	token := bearerToken(r)
-	if token == "" {
-		return nil, false
-	}
-	user, err := s.deps.Auth.AuthenticateSession(token)
-	if err == nil {
-		return user, true
-	}
-	// API keys authenticate as a synthetic admin (tools like MoviePilot).
-	if s.deps.Auth.AuthenticateAPIKey(token) {
-		return &auth.User{ID: 0, Name: "api-key", IsAdmin: true}, true
+	// Try every presented credential: a stale repeated api_key must not
+	// shadow a valid one.
+	for _, token := range credentialCandidates(r) {
+		if user, err := s.deps.Auth.AuthenticateSession(token); err == nil {
+			return user, true
+		}
+		// API keys authenticate as a synthetic user carrying the key's
+		// scope (admin keys keep historical behavior; readonly are not).
+		if scope, ok := s.deps.Auth.AuthenticateAPIKey(token); ok {
+			return &auth.User{ID: 0, Name: "api-key", IsAdmin: scope == auth.APIKeyScopeAdmin, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: scope == auth.APIKeyScopeAdmin, EnableContentDeletion: scope == auth.APIKeyScopeAdmin, HidePlayedInLatest: true}, true
+		}
 	}
 	return nil, false
+}
+
+// credentialCandidates collects tokens from headers, cookie and every
+// api_key query value, de-duplicated, in presentation order.
+func credentialCandidates(r *http.Request) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(t string) {
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	add(bearerTokenNoQuery(r))
+	add(r.Header.Get("X-HeHe-Api-Key"))
+	for _, t := range r.URL.Query()["api_key"] {
+		add(t)
+	}
+	return out
 }
 
 func currentUser(r *http.Request) *auth.User {
@@ -597,6 +743,13 @@ func currentUser(r *http.Request) *auth.User {
 }
 
 func bearerToken(r *http.Request) string {
+	if t := bearerTokenNoQuery(r); t != "" {
+		return t
+	}
+	return r.URL.Query().Get("api_key")
+}
+
+func bearerTokenNoQuery(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
@@ -616,9 +769,6 @@ func bearerToken(r *http.Request) string {
 	}
 	if c, err := r.Cookie("hehe_session"); err == nil {
 		return c.Value
-	}
-	if t := r.URL.Query().Get("api_key"); t != "" {
-		return t
 	}
 	return ""
 }
@@ -663,4 +813,84 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+}
+
+// embyCaseInsensitive canonicalizes known Emby path segments and query
+// keys so clients that vary case (/emby/users/1/items?parentid=...)
+// still route. Unknown segments (ids, names) pass through untouched.
+var embySegmentCanon = map[string]string{
+	"emby": "emby", "users": "Users", "items": "Items", "videos": "Videos",
+	"system": "System", "info": "Info", "public": "Public", "views": "Views",
+	"userviews": "UserViews", "latest": "Latest", "resume": "Resume",
+	"similar": "Similar", "counts": "Counts", "shows": "Shows",
+	"nextup": "NextUp", "seasons": "Seasons", "episodes": "Episodes",
+	"search": "Search", "hints": "Hints", "genres": "Genres",
+	"studios": "Studios", "persons": "Persons",
+	"displaypreferences": "DisplayPreferences", "branding": "Branding",
+	"configuration": "Configuration", "css": "Css", "sessions": "Sessions",
+	"capabilities": "Capabilities", "full": "Full", "playing": "Playing",
+	"progress": "Progress", "stopped": "Stopped",
+	"playbackinfo": "PlaybackInfo", "images": "Images",
+	"subtitles": "Subtitles", "authenticatebyname": "AuthenticateByName",
+	"playeditems": "PlayedItems", "favoriteitems": "FavoriteItems",
+	"userdata": "UserData", "library": "Library",
+	"virtualfolders": "VirtualFolders", "refresh": "Refresh",
+	"ping": "Ping", "me": "Me", "auth": "Auth", "keys": "Keys", "plugins": "Plugins", "scheduledtasks": "ScheduledTasks", "syncmediainfo": "SyncMediaInfo",
+	"media": "Media", "updated": "Updated",
+}
+
+var embyQueryCanon = map[string]string{
+	"parentid": "ParentId", "userid": "UserId", "limit": "Limit",
+	"startindex": "StartIndex", "searchterm": "SearchTerm",
+	"includeitemtypes": "IncludeItemTypes", "excludeitemtypes": "ExcludeItemTypes",
+	"recursive": "Recursive", "filters": "Filters", "isplayed": "IsPlayed",
+	"isfavorite": "IsFavorite", "isresumable": "IsResumable",
+	"genreids": "GenreIds", "personids": "PersonIds", "years": "Years",
+	"genres": "Genres", "studios": "Studios", "studioids": "StudioIds",
+	"person": "Person", "sortby": "SortBy", "sortorder": "SortOrder",
+	"fields": "Fields", "groupitems": "GroupItems", "seriesid": "SeriesId",
+	"seasonid": "SeasonId", "client": "Client", "mediatypes": "MediaTypes",
+	"includenextup": "IncludeNextUp", "enableimagetypes": "EnableImageTypes",
+	"imagetypelimit": "ImageTypeLimit", "enableuserdata": "EnableUserData",
+	"mediasourceid": "MediaSourceId", "playsessionid": "PlaySessionId",
+	"static": "Static", "format": "Format",
+}
+
+func embyCaseInsensitive(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		lower := strings.ToLower(path)
+		if strings.HasPrefix(lower, "/emby/") || strings.HasPrefix(lower, "/system/") {
+			segs := strings.Split(path, "/")
+			changed := false
+			for i, seg := range segs {
+				if canon, ok := embySegmentCanon[strings.ToLower(seg)]; ok && canon != seg {
+					// Keep lowercase videos/items subtitle+stream
+					// spellings working: canonical forms route too.
+					segs[i] = canon
+					changed = true
+				}
+			}
+			if changed {
+				r.URL.Path = strings.Join(segs, "/")
+			}
+			if r.URL.RawQuery != "" {
+				q := r.URL.Query()
+				qChanged := false
+				for k, vs := range q {
+					if canon, ok := embyQueryCanon[strings.ToLower(k)]; ok && canon != k {
+						if _, exists := q[canon]; !exists {
+							q[canon] = vs
+						}
+						delete(q, k)
+						qChanged = true
+					}
+				}
+				if qChanged {
+					r.URL.RawQuery = q.Encode()
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

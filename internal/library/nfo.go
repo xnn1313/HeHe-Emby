@@ -9,17 +9,18 @@ import (
 
 // NFO is the parsed subset of an Emby/Kodi NFO file.
 type NFO struct {
-	Title     string
-	Year      int
-	Plot      string
-	Premiered string
-	TmdbID    string
-	ImdbID    string
-	Genres    []string
-	Studios   []string
-	Actors    []NFOActor
-	Season    int
-	Episode   int
+	Title         string
+	OriginalTitle string
+	Year          int
+	Plot          string
+	Premiered     string
+	TmdbID        string
+	ImdbID        string
+	Genres        []string
+	Studios       []string
+	Actors        []NFOActor
+	Season        int
+	Episode       int
 }
 
 // NFOActor is one actor entry.
@@ -30,16 +31,17 @@ type NFOActor struct {
 }
 
 type nfoXML struct {
-	XMLName   xml.Name `xml:""`
-	Title     string   `xml:"title"`
-	Year      string   `xml:"year"`
-	Plot      string   `xml:"plot"`
-	Premiered string   `xml:"premiered"`
-	Season    string   `xml:"season"`
-	Episode   string   `xml:"episode"`
-	Genres    []string `xml:"genre"`
-	Studios   []string `xml:"studio"`
-	UniqueIDs []struct {
+	XMLName       xml.Name `xml:""`
+	Title         string   `xml:"title"`
+	OriginalTitle string   `xml:"originaltitle"`
+	Year          string   `xml:"year"`
+	Plot          string   `xml:"plot"`
+	Premiered     string   `xml:"premiered"`
+	Season        string   `xml:"season"`
+	Episode       string   `xml:"episode"`
+	Genres        []string `xml:"genre"`
+	Studios       []string `xml:"studio"`
+	UniqueIDs     []struct {
 		Type  string `xml:"type,attr"`
 		Value string `xml:",chardata"`
 	} `xml:"uniqueid"`
@@ -63,13 +65,14 @@ func ParseNFO(path string) *NFO {
 		return nil
 	}
 	n := &NFO{
-		Title:     strings.TrimSpace(x.Title),
-		Plot:      strings.TrimSpace(x.Plot),
-		Premiered: strings.TrimSpace(x.Premiered),
-		TmdbID:    strings.TrimSpace(x.TmdbID),
-		ImdbID:    strings.TrimSpace(x.ImdbID),
-		Season:    -1,
-		Episode:   -1,
+		Title:         strings.TrimSpace(x.Title),
+		OriginalTitle: strings.TrimSpace(x.OriginalTitle),
+		Plot:          strings.TrimSpace(x.Plot),
+		Premiered:     strings.TrimSpace(x.Premiered),
+		TmdbID:        strings.TrimSpace(x.TmdbID),
+		ImdbID:        strings.TrimSpace(x.ImdbID),
+		Season:        -1,
+		Episode:       -1,
 	}
 	n.Year, _ = strconv.Atoi(strings.TrimSpace(x.Year))
 	if n.Year == 0 && len(n.Premiered) >= 4 {

@@ -21,7 +21,27 @@ func (s *server) listLibraries(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"libraries": libs})
+	user := currentUser(r)
+	visible, restricted := visibleFor(user)
+	out := []library.Library{}
+	for _, l := range libs {
+		if !canSeeLibrary(user, l.ID) {
+			continue
+		}
+		if user == nil || !user.IsAdmin {
+			l.Paths = nil // real paths are admin-only
+		}
+		if rules, ok := library.ParseDynamicRules(l.DynamicRules); ok && restricted {
+			if n, err := s.deps.Library.DynamicCountVisible(rules, visible, restricted); err == nil {
+				l.ItemCount = n
+			}
+			if l.CoverItemID > 0 && !s.canSeeItem(user, l.CoverItemID) {
+				l.CoverItemID = 0
+			}
+		}
+		out = append(out, l)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"libraries": out})
 }
 
 func (s *server) createLibrary(w http.ResponseWriter, r *http.Request) {
@@ -186,18 +206,26 @@ func (s *server) runScan(key string, fn func() (*library.Scan, error)) {
 	s.scanning[key] = true
 	s.scanMu.Unlock()
 	go func() {
-		defer func() {
-			s.scanMu.Lock()
-			delete(s.scanning, key)
-			s.scanMu.Unlock()
-		}()
 		scan, err := fn()
+		// Release the scan slot before probing: a long ffprobe pass must
+		// not block the next scan of this library.
+		s.scanMu.Lock()
+		delete(s.scanning, key)
+		s.scanMu.Unlock()
 		if err != nil {
 			s.log.Error("scan failed", "key", key, "err", err)
 			return
 		}
 		s.log.Info("scan finished", "key", key, "status", scan.Status,
 			"added", scan.Added, "updated", scan.Updated, "removed", scan.Removed)
+		// Auto-probe media info for newly scanned files so players get
+		// real codec/duration/bitrate without a manual probe run. Only
+		// when the scan actually added/updated files.
+		if scan.LibraryID > 0 && s.deps.Scrape != nil && (scan.Added > 0 || scan.Updated > 0) {
+			if ok, failed, err := s.deps.Scrape.ProbeLibrary(scan.LibraryID, nil); err == nil && (ok > 0 || failed > 0) {
+				s.log.Info("auto probe finished", "library", scan.LibraryID, "ok", ok, "failed", failed)
+			}
+		}
 	}()
 }
 
@@ -213,10 +241,15 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 	if u := currentUser(r); u != nil {
 		userID = u.ID
 	}
+	if !canSeeLibrary(currentUser(r), libID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
 	// Dynamic library: items come from rules across all libraries.
 	if lib, err := s.deps.Library.GetLibrary(libID); err == nil {
 		if rules, ok := library.ParseDynamicRules(lib.DynamicRules); ok {
 			lq := rules.ToQuery(userID, limit, offset)
+			restrictQuery(&lq, currentUser(r))
 			if q.Get("sort") != "" {
 				lq.Sort = q.Get("sort")
 			}
@@ -231,20 +264,24 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, err)
 				return
 			}
+			stripSummaryPaths(items, currentUser(r))
 			writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 			return
 		}
 	}
-	items, total, err := s.deps.Library.ListItems(library.ListQuery{
+	lq := library.ListQuery{
 		LibraryID: libID, Type: q.Get("type"), Search: q.Get("search"),
 		Genre: q.Get("genre"), Studio: q.Get("studio"), Year: year,
 		Sort: normalizeSort(q.Get("sort")), Limit: limit, Offset: offset, UserID: userID,
 		Merge: q.Get("merge") == "1",
-	})
+	}
+	restrictQuery(&lq, currentUser(r))
+	items, total, err := s.deps.Library.ListItems(lq)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	stripSummaryPaths(items, currentUser(r))
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 }
 
@@ -258,11 +295,15 @@ func (s *server) getItem(w http.ResponseWriter, r *http.Request) {
 	if u := currentUser(r); u != nil {
 		userID = u.ID
 	}
+	if !s.requireVisibleItem(w, currentUser(r), id) {
+		return
+	}
 	detail, err := s.deps.Library.GetItem(id, userID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
 		return
 	}
+	hideDetailPaths(detail, currentUser(r))
 	writeJSON(w, http.StatusOK, map[string]any{"item": detail})
 }
 
@@ -272,17 +313,24 @@ func (s *server) searchHints(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "people": []any{}})
 		return
 	}
-	items, people, err := s.deps.Library.SearchHints(q, 20)
+	visible, restricted := visibleFor(currentUser(r))
+	items, people, err := s.deps.Library.SearchHintsVisible(q, 20, visible, restricted)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	stripSummaryPaths(items, currentUser(r))
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "people": people})
 }
 
 func (s *server) facets(w http.ResponseWriter, r *http.Request) {
 	libID, _ := strconv.ParseInt(r.URL.Query().Get("library_id"), 10, 64)
-	genres, studios, years, err := s.deps.Library.Facets(libID)
+	if libID > 0 && !canSeeLibrary(currentUser(r), libID) {
+		writeJSON(w, http.StatusOK, map[string]any{"genres": []string{}, "studios": []string{}, "years": []int{}})
+		return
+	}
+	visible, restricted := visibleFor(currentUser(r))
+	genres, studios, years, err := s.deps.Library.FacetsVisible(libID, visible, restricted)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -310,6 +358,9 @@ func (s *server) setUserData(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
 		return
 	}
+	if !s.requireVisibleItem(w, user, id) {
+		return
+	}
 	ud, err := s.deps.Library.SetUserData(user.ID, id, req.Played, req.Favorite, req.PositionTicks)
 	if err != nil {
 		writeErr(w, err)
@@ -319,12 +370,40 @@ func (s *server) setUserData(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) itemImage(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	rawID := r.PathValue("id")
+	if strings.HasPrefix(rawID, "lib-") {
+		if libID, err := strconv.ParseInt(strings.TrimPrefix(rawID, "lib-"), 10, 64); err != nil || !canSeeLibrary(currentUser(r), libID) {
+			http.NotFound(w, r)
+			return
+		}
+		// CollectionFolder image: serve the library cover item's art.
+		if libID, err := strconv.ParseInt(strings.TrimPrefix(rawID, "lib-"), 10, 64); err == nil {
+			if libs, err := s.deps.Library.ListLibraries(); err == nil {
+				for _, l := range libs {
+					if l.ID == libID && l.CoverItemID > 0 {
+						rawID = strconv.FormatInt(l.CoverItemID, 10)
+						break
+					}
+				}
+			}
+		}
+	}
+	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	if !s.canSeeItem(currentUser(r), id) {
+		http.NotFound(w, r)
+		return
+	}
 	typ := r.PathValue("type")
+	for _, canon := range []string{"Primary", "Backdrop", "Thumb", "Logo", "Banner", "Art", "Disc"} {
+		if strings.EqualFold(typ, canon) {
+			typ = canon
+			break
+		}
+	}
 	path, err := s.deps.Library.ImagePath(id, typ)
 	if err != nil {
 		http.NotFound(w, r)

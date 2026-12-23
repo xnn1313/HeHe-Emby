@@ -40,6 +40,15 @@ type UserUpdate struct {
 	Disabled      *bool
 	MaxConcurrent *int
 	Password      *string
+	// Library permissions (batch 3). EnabledFolderIDs nil = keep;
+	// non-nil (incl. empty) replaces the list.
+	EnableAllFolders         *bool
+	EnabledFolderIDs         []int64
+	EnableMediaPlayback      *bool
+	EnableContentDownloading *bool
+	EnableContentDeletion    *bool
+	UploadLimitMbps          *int
+	HidePlayedInLatest       *bool
 }
 
 // UpdateUser edits a user; the last enabled admin cannot be demoted/disabled.
@@ -69,6 +78,41 @@ func (s *Service) UpdateUser(id int64, up UserUpdate) (*User, error) {
 	}
 	if up.MaxConcurrent != nil {
 		s.st().DB.Exec(`UPDATE users SET max_concurrent = ? WHERE id = ?`, *up.MaxConcurrent, id)
+	}
+	if up.EnableAllFolders != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_all_folders = ? WHERE id = ?`, boolToInt(*up.EnableAllFolders), id)
+	}
+	if up.EnabledFolderIDs != nil {
+		if _, err := s.st().DB.Exec(`DELETE FROM user_libraries WHERE user_id = ?`, id); err != nil {
+			return nil, err
+		}
+		for _, libID := range up.EnabledFolderIDs {
+			if libID <= 0 {
+				continue
+			}
+			// Ignore ids of libraries that no longer exist.
+			s.st().DB.Exec(`INSERT INTO user_libraries(user_id, library_id)
+				SELECT ?, id FROM libraries WHERE id = ? ON CONFLICT DO NOTHING`, id, libID)
+		}
+	}
+	if up.EnableMediaPlayback != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_media_playback = ? WHERE id = ?`, boolToInt(*up.EnableMediaPlayback), id)
+	}
+	if up.EnableContentDownloading != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_content_downloading = ? WHERE id = ?`, boolToInt(*up.EnableContentDownloading), id)
+	}
+	if up.EnableContentDeletion != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_content_deletion = ? WHERE id = ?`, boolToInt(*up.EnableContentDeletion), id)
+	}
+	if up.UploadLimitMbps != nil {
+		v := *up.UploadLimitMbps
+		if v < 0 {
+			v = 0
+		}
+		s.st().DB.Exec(`UPDATE users SET upload_limit_mbps = ? WHERE id = ?`, v, id)
+	}
+	if up.HidePlayedInLatest != nil {
+		s.st().DB.Exec(`UPDATE users SET hide_played_in_latest = ? WHERE id = ?`, boolToInt(*up.HidePlayedInLatest), id)
 	}
 	if up.Password != nil && *up.Password != "" {
 		if len(*up.Password) < 6 {
@@ -101,6 +145,35 @@ func (s *Service) BatchUpdateUsers(ids []int64, isAdmin, disabled *bool) (int, e
 	n := 0
 	for _, id := range ids {
 		if _, err := s.UpdateUser(id, UserUpdate{IsAdmin: isAdmin, Disabled: disabled}); err == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// BatchUpdatePermissions applies library permissions to many users.
+// Admins are skipped by default (Nova behavior: batch edit does not
+// touch admins) unless includeAdmins is set.
+func (s *Service) BatchUpdatePermissions(ids []int64, up UserUpdate, includeAdmins bool) (int, error) {
+	n := 0
+	for _, id := range ids {
+		cur, err := s.GetUser(id)
+		if err != nil {
+			continue
+		}
+		if cur.IsAdmin && !includeAdmins {
+			continue
+		}
+		permOnly := UserUpdate{
+			EnableAllFolders: up.EnableAllFolders, EnabledFolderIDs: up.EnabledFolderIDs,
+			EnableMediaPlayback:      up.EnableMediaPlayback,
+			EnableContentDownloading: up.EnableContentDownloading,
+			EnableContentDeletion:    up.EnableContentDeletion,
+			UploadLimitMbps:          up.UploadLimitMbps,
+			HidePlayedInLatest:       up.HidePlayedInLatest,
+			MaxConcurrent:            up.MaxConcurrent,
+		}
+		if _, err := s.UpdateUser(id, permOnly); err == nil {
 			n++
 		}
 	}

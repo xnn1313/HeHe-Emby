@@ -53,6 +53,12 @@ func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 	// (this scanner never writes to media directories at all; artwork
 	// fallback lives under the config dir).
 	var found []foundFile
+	// Delete protection (hard): if any root/scope is unreachable or any
+	// walk error occurs, additions still apply but NO deletions happen
+	// this round. A dropped network mount must never cascade-delete
+	// items and their user data (progress/favorites).
+	var unreachable []string
+	var walkErrs []string
 	for _, root := range lib.Paths {
 		root = filepath.Clean(root)
 		walkRoot := root
@@ -62,9 +68,17 @@ func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 			}
 			walkRoot = scopeDir
 		}
+		if info, err := os.Stat(walkRoot); err != nil || !info.IsDir() {
+			unreachable = append(unreachable, walkRoot)
+			continue
+		}
 		err := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				return nil // skip unreadable entries
+				walkErrs = append(walkErrs, path+": "+err.Error())
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if d.IsDir() {
 				if path != root && strings.HasPrefix(d.Name(), ".") {
@@ -77,6 +91,7 @@ func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 			}
 			info, err := d.Info()
 			if err != nil {
+				walkErrs = append(walkErrs, path+": "+err.Error())
 				return nil
 			}
 			rel, _ := filepath.Rel(root, path)
@@ -129,7 +144,21 @@ func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 			removed = append(removed, f)
 		}
 	}
-	if len(existing) > 10 && len(removed) > 0 &&
+	if len(unreachable) > 0 || len(walkErrs) > 0 {
+		scan.Status = "delete_blocked"
+		parts := []string{}
+		if len(unreachable) > 0 {
+			parts = append(parts, "unreachable roots: "+strings.Join(unreachable, ", "))
+		}
+		if len(walkErrs) > 0 {
+			shown := walkErrs
+			if len(shown) > 3 {
+				shown = shown[:3]
+			}
+			parts = append(parts, fmt.Sprintf("%d walk errors (first: %s)", len(walkErrs), strings.Join(shown, "; ")))
+		}
+		scan.Message = "delete protection: " + strings.Join(parts, "; ") + "; deletions skipped"
+	} else if len(existing) > 10 && len(removed) > 0 &&
 		float64(len(removed))/float64(len(existing)) > s.DeleteProtectionRatio {
 		scan.Status = "delete_blocked"
 		scan.Message = fmt.Sprintf("delete protection: %d of %d files missing (%.0f%%), deletions skipped",
@@ -343,26 +372,44 @@ func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]It
 	s.upsertImages(showID, showDir, "", false)
 
 	// Group episode files by (season, episode) for multi-version support.
+	// Files without an episode number each get their own sequential number
+	// after the highest explicit one; grouping them all as E0 would merge
+	// distinct videos into one episode with multiple "versions".
 	type epKey struct{ season, episode int }
-	eps := map[epKey][]foundFile{}
-	var epOrder []epKey
+	type parsedFile struct {
+		f       foundFile
+		season  int
+		episode int
+	}
+	var parsed []parsedFile
+	maxEp := map[int]int{}
 	for _, f := range g.files {
 		season, episode := ParseSeasonEpisode(filepath.Base(f.path))
 		if season < 0 {
-			// Fall back to parent dir "Season N".
 			season = ParseSeasonDir(filepath.Base(filepath.Dir(f.path)))
 		}
 		if season < 0 {
 			season = 1
 		}
-		if episode < 0 {
-			episode = 0
+		if episode > maxEp[season] {
+			maxEp[season] = episode
 		}
-		k := epKey{season, episode}
+		parsed = append(parsed, parsedFile{f, season, episode})
+	}
+	sort.Slice(parsed, func(i, j int) bool { return parsed[i].f.path < parsed[j].f.path })
+	eps := map[epKey][]foundFile{}
+	var epOrder []epKey
+	for _, pf := range parsed {
+		episode := pf.episode
+		if episode < 0 {
+			maxEp[pf.season]++
+			episode = maxEp[pf.season]
+		}
+		k := epKey{pf.season, episode}
 		if _, ok := eps[k]; !ok {
 			epOrder = append(epOrder, k)
 		}
-		eps[k] = append(eps[k], f)
+		eps[k] = append(eps[k], pf.f)
 	}
 	sort.Slice(epOrder, func(i, j int) bool {
 		if epOrder[i].season != epOrder[j].season {
@@ -429,6 +476,9 @@ func applyNFO(it *Item, nfo *NFO) {
 	it.FromNFO = true
 	if nfo.Title != "" {
 		it.Name = nfo.Title
+	}
+	if nfo.OriginalTitle != "" {
+		it.OriginalName = nfo.OriginalTitle
 	}
 	if nfo.Year > 0 {
 		it.Year = nfo.Year
@@ -507,17 +557,19 @@ func (s *Service) upsertItem(it *Item) (int64, error) {
 			year = exYear
 		}
 		_, err = s.db().Exec(`UPDATE items SET parent_id = ?, series_id = ?, name = ?, sort_name = ?, year = ?,
-			overview = ?, tmdb_id = ?, imdb_id = ?, season_number = ?, episode_number = ?, premiere_date = ?, updated_at = ?
+			overview = ?, tmdb_id = ?, imdb_id = ?, season_number = ?, episode_number = ?, premiere_date = ?,
+			original_name = CASE WHEN ? <> '' THEN ? ELSE original_name END, updated_at = ?
 			WHERE id = ?`,
 			nullID(it.ParentID), nullID(it.SeriesID), name, SortName(name), year,
-			overview, tmdb, imdb, it.SeasonNumber, it.EpisodeNumber, premiere, now, id)
+			overview, tmdb, imdb, it.SeasonNumber, it.EpisodeNumber, premiere,
+			it.OriginalName, it.OriginalName, now, id)
 		return id, err
 	}
 	id, err = s.db().Insert(`INSERT INTO items(library_id, parent_id, series_id, type, name, sort_name, year, overview,
-		tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, created_at, updated_at, original_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.LibraryID, nullID(it.ParentID), nullID(it.SeriesID), it.Type, it.Name, it.SortName, it.Year, it.Overview,
-		it.TmdbID, it.ImdbID, it.SeasonNumber, it.EpisodeNumber, it.PremiereDate, it.Path, now, now)
+		it.TmdbID, it.ImdbID, it.SeasonNumber, it.EpisodeNumber, it.PremiereDate, it.Path, now, now, it.OriginalName)
 	if err != nil {
 		return 0, err
 	}

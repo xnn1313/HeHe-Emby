@@ -44,7 +44,14 @@ func (r DynamicRules) ToQuery(userID int64, limit, offset int) ListQuery {
 
 // DynamicCount counts items matching the rules.
 func (s *Service) DynamicCount(r DynamicRules) (int, error) {
-	_, total, err := s.ListItems(r.ToQuery(0, 1, 0))
+	return s.DynamicCountVisible(r, nil, false)
+}
+
+// DynamicCountVisible counts only items in visible libraries.
+func (s *Service) DynamicCountVisible(r DynamicRules, visible []int64, restricted bool) (int, error) {
+	q := r.ToQuery(0, 1, 0)
+	q.VisibleLibraryIDs, q.RestrictLibraries = visible, restricted
+	_, total, err := s.ListItems(q)
 	return total, err
 }
 

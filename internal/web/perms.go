@@ -1,0 +1,236 @@
+package web
+
+import (
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"hehe-emby/internal/auth"
+	"hehe-emby/internal/library"
+)
+
+// --- Batch 3: per-user library permissions enforcement helpers ---
+
+// visibleFor returns (visibleIDs, restricted) for a user.
+func visibleFor(u *auth.User) ([]int64, bool) {
+	if u == nil {
+		return nil, true
+	}
+	return u.RestrictedLibraries()
+}
+
+// restrictQuery stamps library visibility onto a ListQuery.
+func restrictQuery(lq *library.ListQuery, u *auth.User) {
+	lq.VisibleLibraryIDs, lq.RestrictLibraries = visibleFor(u)
+}
+
+// canSeeLibrary / canSeeItem: non-visible items answer 404 everywhere
+// (no existence leak).
+func canSeeLibrary(u *auth.User, libraryID int64) bool {
+	return u != nil && u.CanAccessLibrary(libraryID)
+}
+
+func (s *server) canSeeItem(u *auth.User, itemID int64) bool {
+	if u == nil {
+		return false
+	}
+	if _, restricted := visibleFor(u); !restricted {
+		return true
+	}
+	libID, err := s.deps.Library.ItemLibraryID(itemID)
+	return err == nil && u.CanAccessLibrary(libID)
+}
+
+// requireVisibleItem writes 404 and returns false when the item is in a
+// library the user cannot see (or does not exist).
+func (s *server) requireVisibleItem(w http.ResponseWriter, u *auth.User, itemID int64) bool {
+	if s.canSeeItem(u, itemID) {
+		return true
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
+	return false
+}
+
+// dynamicQueryFor resolves a ParentId=lib-N that points at a dynamic
+// library into a rules query (contents restricted to visible libs).
+// Returns nil when libID is not a dynamic library.
+func (s *server) dynamicQueryFor(libID, userID int64, u *auth.User) *library.ListQuery {
+	lib, err := s.deps.Library.GetLibrary(libID)
+	if err != nil {
+		return nil
+	}
+	rules, ok := library.ParseDynamicRules(lib.DynamicRules)
+	if !ok {
+		return nil
+	}
+	lq := rules.ToQuery(userID, 100, 0)
+	restrictQuery(&lq, u)
+	return &lq
+}
+
+// stripSummaryPaths reduces summary item paths to base names.
+func stripSummaryPaths(items []library.ItemSummary, u *auth.User) {
+	if u != nil && u.IsAdmin {
+		return
+	}
+	for i := range items {
+		if items[i].Path != "" {
+			items[i].Path = filepath.Base(items[i].Path)
+		}
+	}
+}
+
+// hideDetailPaths strips real file paths from a web item detail for
+// non-admin users (Emby surface already only exposes base names).
+func hideDetailPaths(d *library.ItemDetail, u *auth.User) {
+	if u != nil && u.IsAdmin {
+		return
+	}
+	if d.Path != "" {
+		d.Path = filepath.Base(d.Path)
+	}
+	for i := range d.Files {
+		d.Files[i].Path = filepath.Base(d.Files[i].Path)
+		d.Files[i].StrmTarget = ""
+	}
+	for i := range d.Children {
+		if d.Children[i].Path != "" {
+			d.Children[i].Path = filepath.Base(d.Children[i].Path)
+		}
+	}
+}
+
+// --- per-user upload rate limiting (stream responses) ---
+
+// uploadLimiter is a shared token bucket per user so concurrent
+// streams share the account's upload cap (Nova 0.17.83/89 shape:
+// per-account Mbps, 0 = unlimited, admins exempt).
+type uploadLimiter struct {
+	mu     sync.Mutex
+	bucket map[int64]*tokenBucket
+}
+
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+var userUploadLimiter = &uploadLimiter{bucket: map[int64]*tokenBucket{}}
+
+// wait blocks until n bytes may be sent at rateBps, reserving tokens
+// (may go negative = debt, repaid by later waits).
+func (l *uploadLimiter) wait(userID int64, rateBps float64, n int) {
+	if rateBps <= 0 || n <= 0 {
+		return
+	}
+	l.mu.Lock()
+	b := l.bucket[userID]
+	if b == nil {
+		b = &tokenBucket{tokens: rateBps, last: time.Now()} // 1s burst
+		l.bucket[userID] = b
+	}
+	now := time.Now()
+	b.tokens += now.Sub(b.last).Seconds() * rateBps
+	if b.tokens > rateBps {
+		b.tokens = rateBps
+	}
+	b.last = now
+	b.tokens -= float64(n)
+	debt := -b.tokens
+	l.mu.Unlock()
+	if debt > 0 {
+		time.Sleep(time.Duration(debt / rateBps * float64(time.Second)))
+	}
+}
+
+// throttledWriter rate-limits response body writes. It deliberately
+// does not expose io.ReaderFrom, so ServeContent falls back to Write.
+type throttledWriter struct {
+	http.ResponseWriter
+	userID  int64
+	rateBps float64
+}
+
+func (t *throttledWriter) Write(p []byte) (int, error) {
+	// Chunk large writes so throttling is smooth and seeks stay snappy.
+	total := 0
+	for len(p) > 0 {
+		chunk := p
+		if len(chunk) > 64*1024 {
+			chunk = chunk[:64*1024]
+		}
+		userUploadLimiter.wait(t.userID, t.rateBps, len(chunk))
+		n, err := t.ResponseWriter.Write(chunk)
+		total += n
+		if err != nil || n < len(chunk) {
+			return total, err
+		}
+		p = p[n:]
+	}
+	return total, nil
+}
+
+// maybeThrottle wraps w when the user has an upload cap (admins exempt).
+func maybeThrottle(w http.ResponseWriter, u *auth.User) http.ResponseWriter {
+	if u == nil || u.IsAdmin || u.UploadLimitMbps <= 0 {
+		return w
+	}
+	return &throttledWriter{ResponseWriter: w, userID: u.ID, rateBps: float64(u.UploadLimitMbps) * 1e6 / 8}
+}
+
+// applyDTOOptions honors EnableImageTypes / EnableImages /
+// EnableUserData / Fields=NovaMediaSummary and stamps per-user
+// CanDelete/CanDownload/PlayAccess on item DTOs.
+func applyDTOOptions(items []map[string]any, r *http.Request, u *auth.User) {
+	q := r.URL.Query()
+	enableImages := !strings.EqualFold(getParam(q, "EnableImages"), "false")
+	enableUserData := !strings.EqualFold(getParam(q, "EnableUserData"), "false")
+	var imageTypes map[string]bool
+	if v := getParam(q, "EnableImageTypes"); v != "" {
+		imageTypes = map[string]bool{}
+		for _, t := range strings.Split(v, ",") {
+			imageTypes[strings.TrimSpace(t)] = true
+		}
+	}
+	fields := getParam(q, "Fields")
+	wantSummary := strings.Contains(fields, "NovaMediaSummary")
+	for _, dto := range items {
+		dto["CanDelete"] = u.CanDelete()
+		dto["CanDownload"] = u.CanDownload()
+		if u.CanPlayback() {
+			dto["PlayAccess"] = "Full"
+		} else {
+			dto["PlayAccess"] = "None"
+		}
+		if !enableUserData {
+			delete(dto, "UserData")
+		}
+		if !enableImages {
+			dto["ImageTags"] = map[string]string{}
+			dto["BackdropImageTags"] = []string{}
+		} else if imageTypes != nil {
+			if tags, ok := dto["ImageTags"].(map[string]string); ok {
+				for typ := range tags {
+					if !imageTypes[typ] {
+						delete(tags, typ)
+					}
+				}
+			}
+			if !imageTypes["Backdrop"] {
+				dto["BackdropImageTags"] = []string{}
+			}
+		}
+		if wantSummary {
+			// Fields point-named increment (Nova private summary):
+			// only returned when explicitly requested.
+			dto["NovaMediaSummary"] = map[string]any{
+				"CommunityRating": dto["CommunityRating"],
+				"ProductionYear":  dto["ProductionYear"],
+				"RunTimeTicks":    dto["RunTimeTicks"],
+				"Container":       dto["Container"],
+			}
+		}
+	}
+}

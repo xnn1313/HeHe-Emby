@@ -1,18 +1,29 @@
 package web
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/library"
 	"hehe-emby/internal/notify"
 	"hehe-emby/internal/playstate"
+
+	"bytes"
+	"crypto/sha256"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
+	"unicode/utf8"
 )
 
 // --- Emby-compatible API (M2 playback surface) ---
@@ -20,13 +31,54 @@ import (
 const embyServerID = "heheemby"
 
 func embyUserDTO(u *auth.User) map[string]any {
+	enabled := []string{}
+	for _, id := range u.EnabledFolderIDs {
+		enabled = append(enabled, "lib-"+strconv.FormatInt(id, 10))
+	}
 	return map[string]any{
 		"Id":                    strconv.FormatInt(u.ID, 10),
 		"Name":                  u.Name,
 		"ServerId":              embyServerID,
 		"HasPassword":           true,
 		"HasConfiguredPassword": true,
-		"Policy":                map[string]any{"IsAdministrator": u.IsAdmin},
+		"Configuration": map[string]any{
+			"HidePlayedInLatest": u.HidePlayedInLatest,
+		},
+		"Policy": map[string]any{
+			"IsAdministrator":                u.IsAdmin,
+			"IsHidden":                       false,
+			"IsDisabled":                     u.Disabled,
+			"EnableAllFolders":               u.IsAdmin || u.APIKeyScope != "" || u.EnableAllFolders,
+			"EnabledFolders":                 enabled,
+			"EnableAllChannels":              false,
+			"EnabledChannels":                []string{},
+			"EnableAllDevices":               true,
+			"EnabledDevices":                 []string{},
+			"EnableMediaPlayback":            u.CanPlayback(),
+			"EnableAudioPlaybackTranscoding": false,
+			"EnableVideoPlaybackTranscoding": false,
+			"EnablePlaybackRemuxing":         false,
+			"EnableContentDownloading":       u.CanDownload(),
+			"EnableContentDeletion":          u.CanDelete(),
+			"EnableSubtitleDownloading":      u.CanDownload(),
+			"EnableSubtitleManagement":       u.IsAdmin,
+			"EnableLiveTvAccess":             false,
+			"EnableLiveTvManagement":         false,
+			"EnableSyncTranscoding":          false,
+			"EnableMediaConversion":          false,
+			"EnableAllTags":                  true,
+			"AllowedTags":                    []string{},
+			"BlockedTags":                    []string{},
+			"EnableUserPreferenceAccess":     true,
+			"AccessSchedules":                []any{},
+			"BlockUnratedItems":              []string{},
+			"SimultaneousStreamLimit":        u.MaxConcurrent,
+			"MaxActiveSessions":              u.MaxConcurrent,
+			"RemoteClientBitrateLimit":       u.UploadLimitMbps * 1000000,
+			"LoginAttemptsBeforeLockout":     0,
+			"MaxParentalRating":              0,
+			"InvalidLoginAttemptCount":       0,
+		},
 	}
 }
 
@@ -44,6 +96,37 @@ func embyType(t string) string {
 	return t
 }
 
+func embyTime(unix int64) string {
+	if unix <= 0 {
+		return ""
+	}
+	return time.Unix(unix, 0).UTC().Format("2006-01-02T15:04:05.0000000Z")
+}
+
+func embyPremiereDate(d string) string {
+	d = strings.TrimSpace(d)
+	if d == "" {
+		return ""
+	}
+	if len(d) == 10 { // YYYY-MM-DD
+		return d + "T00:00:00.0000000Z"
+	}
+	return d
+}
+
+func embyUserDataDTO(ud *library.UserData) map[string]any {
+	out := map[string]any{"PlaybackPositionTicks": int64(0), "Played": false, "IsFavorite": false, "PlayCount": 0}
+	if ud != nil {
+		out["PlaybackPositionTicks"] = ud.PositionTicks
+		out["Played"] = ud.Played
+		out["IsFavorite"] = ud.Favorite
+		if ud.UpdatedAt > 0 && (ud.Played || ud.PositionTicks > 0) {
+			out["LastPlayedDate"] = embyTime(ud.UpdatedAt)
+		}
+	}
+	return out
+}
+
 func embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[string]any {
 	dto := map[string]any{
 		"Id":             strconv.FormatInt(it.ID, 10),
@@ -55,6 +138,35 @@ func embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[str
 		"IsFolder":       it.Type == "series" || it.Type == "season",
 		"ProductionYear": it.Year,
 		"Overview":       it.Overview,
+		"ImageTags":      map[string]string{},
+	}
+	if it.OriginalName != "" {
+		dto["OriginalTitle"] = it.OriginalName
+	}
+	if it.SortName != "" {
+		dto["SortName"] = it.SortName
+	}
+	if it.CreatedAt > 0 {
+		dto["DateCreated"] = embyTime(it.CreatedAt)
+	}
+	if pd := embyPremiereDate(it.PremiereDate); pd != "" {
+		dto["PremiereDate"] = pd
+	}
+	providerIds := map[string]string{}
+	if it.TmdbID != "" {
+		providerIds["Tmdb"] = it.TmdbID
+	}
+	if it.ImdbID != "" {
+		providerIds["Imdb"] = it.ImdbID
+	}
+	if it.DoubanID != "" {
+		providerIds["Douban"] = it.DoubanID
+	}
+	if len(providerIds) > 0 {
+		dto["ProviderIds"] = providerIds
+	}
+	if it.Rating > 0 {
+		dto["CommunityRating"] = it.Rating
 	}
 	if it.LibraryID > 0 {
 		dto["ParentId"] = "lib-" + strconv.FormatInt(it.LibraryID, 10)
@@ -65,22 +177,110 @@ func embyItemDTO(it library.Item, hasPrimary bool, ud *library.UserData) map[str
 	if it.SeriesID > 0 {
 		dto["SeriesId"] = strconv.FormatInt(it.SeriesID, 10)
 	}
-	if it.SeasonNumber >= 0 {
+	// S00 specials: zero is a real season/episode number, never dropped.
+	switch it.Type {
+	case "episode":
 		dto["ParentIndexNumber"] = it.SeasonNumber
-	}
-	if it.EpisodeNumber >= 0 {
 		dto["IndexNumber"] = it.EpisodeNumber
+		if it.ParentID > 0 {
+			dto["SeasonId"] = strconv.FormatInt(it.ParentID, 10)
+		}
+	case "season":
+		dto["IndexNumber"] = it.SeasonNumber
 	}
 	if hasPrimary {
 		dto["ImageTags"] = map[string]string{"Primary": "1"}
 	}
-	udDTO := map[string]any{"PlaybackPositionTicks": int64(0), "Played": false, "IsFavorite": false, "PlayCount": 0}
-	if ud != nil {
-		udDTO["PlaybackPositionTicks"] = ud.PositionTicks
-		udDTO["Played"] = ud.Played
-		udDTO["IsFavorite"] = ud.Favorite
+	dto["UserData"] = embyUserDataDTO(ud)
+	return dto
+}
+
+// embySummaryDTO is embyItemDTO plus the enriched summary fields:
+// real image tags (Primary/Backdrop/Logo/Thumb/Banner), child counts,
+// runtime and series/season names.
+func embySummaryDTO(sum library.ItemSummary) map[string]any {
+	dto := embyItemDTO(sum.Item, false, sum.UserData)
+	tags := map[string]string{}
+	for typ, tag := range sum.ImageTags {
+		tags[typ] = tag
 	}
-	dto["UserData"] = udDTO
+	dto["ImageTags"] = tags
+	if tag := tags["Backdrop"]; tag != "" {
+		dto["BackdropImageTags"] = []string{tag}
+	} else {
+		dto["BackdropImageTags"] = []string{}
+	}
+	if sum.ChildCount > 0 || sum.Type == "series" || sum.Type == "season" {
+		dto["ChildCount"] = sum.ChildCount
+	}
+	if sum.RecursiveItemCount > 0 {
+		dto["RecursiveItemCount"] = sum.RecursiveItemCount
+	}
+	if sum.RunTimeTicks > 0 {
+		dto["RunTimeTicks"] = sum.RunTimeTicks
+		if sum.UserData != nil && sum.UserData.PositionTicks > 0 {
+			if ud, ok := dto["UserData"].(map[string]any); ok {
+				ud["PlayedPercentage"] = float64(sum.UserData.PositionTicks) * 100 / float64(sum.RunTimeTicks)
+			}
+		}
+	}
+	if sum.SeriesName != "" {
+		dto["SeriesName"] = sum.SeriesName
+	}
+	if sum.SeasonName != "" {
+		dto["SeasonName"] = sum.SeasonName
+	}
+	genres := []string{}
+	genreItems := []map[string]any{}
+	for _, tg := range sum.GenreItems {
+		genres = append(genres, tg.Name)
+		genreItems = append(genreItems, map[string]any{"Name": tg.Name, "Id": strconv.FormatInt(tg.ID, 10)})
+	}
+	dto["Genres"] = genres
+	dto["GenreItems"] = genreItems
+	studios := []map[string]any{}
+	for _, tg := range sum.StudioItems {
+		studios = append(studios, map[string]any{"Name": tg.Name, "Id": strconv.FormatInt(tg.ID, 10)})
+	}
+	dto["Studios"] = studios
+	// PrimaryImageAspectRatio: posters 2:3, episode stills 16:9.
+	if sum.Type == "episode" {
+		dto["PrimaryImageAspectRatio"] = 1.7777777777777777
+	} else {
+		dto["PrimaryImageAspectRatio"] = 0.6666666666666666
+	}
+	if sum.ParentImageTags != nil {
+		if t := sum.ParentImageTags["Backdrop"]; t != "" {
+			dto["ParentBackdropImageTags"] = []string{t}
+			if sum.ParentID > 0 {
+				dto["ParentBackdropItemId"] = strconv.FormatInt(sum.ParentID, 10)
+			}
+		}
+		if t := sum.ParentImageTags["Thumb"]; t != "" {
+			dto["ParentThumbImageTag"] = t
+			if sum.ParentID > 0 {
+				dto["ParentThumbItemId"] = strconv.FormatInt(sum.ParentID, 10)
+			}
+		}
+	}
+	if sum.SeriesImageTags != nil {
+		if t := sum.SeriesImageTags["Primary"]; t != "" {
+			dto["SeriesPrimaryImageTag"] = t
+		}
+		if t := sum.SeriesImageTags["Backdrop"]; t != "" && dto["ParentBackdropImageTags"] == nil {
+			dto["ParentBackdropImageTags"] = []string{t}
+			if sum.SeriesID > 0 {
+				dto["ParentBackdropItemId"] = strconv.FormatInt(sum.SeriesID, 10)
+			}
+		}
+	}
+	dto["MediaSourceCount"] = sum.Versions
+	dto["PlayAccess"] = "Full"
+	dto["CanDelete"] = false
+	dto["CanDownload"] = true
+	if sum.Path != "" {
+		dto["Container"] = library.ContainerOf(sum.Path)
+	}
 	return dto
 }
 
@@ -98,7 +298,8 @@ func (s *server) embyAuthenticateByName(w http.ResponseWriter, r *http.Request) 
 	if pw == "" {
 		pw = req.Password
 	}
-	token, user, err := s.deps.Auth.Login(req.Username, pw, s.clientIP(r), r.UserAgent())
+	deviceID := embyAuthField(r, "DeviceId")
+	token, user, err := s.deps.Auth.LoginWithDevice(req.Username, pw, s.clientIP(r), r.UserAgent(), deviceID)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return
@@ -108,12 +309,36 @@ func (s *server) embyAuthenticateByName(w http.ResponseWriter, r *http.Request) 
 		"AccessToken": token,
 		"ServerId":    embyServerID,
 		"SessionInfo": map[string]any{
-			"Id":       token[:min(16, len(token))],
-			"UserId":   strconv.FormatInt(user.ID, 10),
-			"UserName": user.Name,
-			"ServerId": embyServerID,
+			"Id":                 token[:min(16, len(token))],
+			"UserId":             strconv.FormatInt(user.ID, 10),
+			"UserName":           user.Name,
+			"ServerId":           embyServerID,
+			"DeviceId":           deviceID,
+			"Client":             embyAuthField(r, "Client"),
+			"DeviceName":         embyAuthField(r, "Device"),
+			"ApplicationVersion": embyAuthField(r, "Version"),
 		},
 	})
+}
+
+// embyAuthField extracts a field from the MediaBrowser Authorization
+// header (Client="...", Device="...", DeviceId="...", Version="...").
+func embyAuthField(r *http.Request, field string) string {
+	for _, h := range []string{r.Header.Get("Authorization"), r.Header.Get("X-Emby-Authorization")} {
+		idx := strings.Index(h, field+"=")
+		if idx < 0 {
+			continue
+		}
+		part := h[idx+len(field)+1:]
+		part = strings.TrimLeft(part, ` "`)
+		if i := strings.IndexAny(part, `",`); i >= 0 {
+			part = part[:i]
+		}
+		if part != "" {
+			return part
+		}
+	}
+	return ""
 }
 
 func (s *server) embySystemInfo(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +381,11 @@ func (s *server) embyUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
 	}
+	caller := currentUser(r)
+	if caller == nil || (caller.APIKeyScope == "" && !caller.IsAdmin && caller.ID != id) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
+		return
+	}
 	u, err := s.deps.Auth.GetUser(id)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
@@ -170,76 +400,190 @@ func (s *server) embyViews(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	user := currentUser(r)
+	visible, restricted := visibleFor(user)
 	items := []map[string]any{}
 	for _, l := range libs {
-		ct := "mixed"
+		if !canSeeLibrary(user, l.ID) {
+			continue
+		}
+		if rules, ok := library.ParseDynamicRules(l.DynamicRules); ok && restricted {
+			if n, err := s.deps.Library.DynamicCountVisible(rules, visible, restricted); err == nil {
+				l.ItemCount = n
+			}
+			if l.CoverItemID > 0 && !s.canSeeItem(user, l.CoverItemID) {
+				l.CoverItemID = 0
+			}
+		}
+		item := map[string]any{
+			"Id":                 "lib-" + strconv.FormatInt(l.ID, 10),
+			"Name":               l.Name,
+			"Type":               "CollectionFolder",
+			"ServerId":           embyServerID,
+			"IsFolder":           true,
+			"ChildCount":         l.ItemCount,
+			"RecursiveItemCount": l.ItemCount,
+			"LocationType":       "FileSystem",
+			"MediaType":          "Video",
+			"PlayAccess":         "Full",
+			"ImageTags":          map[string]string{},
+			"UserData":           map[string]any{"PlaybackPositionTicks": int64(0), "Played": false, "IsFavorite": false, "PlayCount": 0},
+		}
+		if l.CoverItemID > 0 {
+			tags := s.deps.Library.ImageTags(l.CoverItemID)
+			imgTags := map[string]string{}
+			if t := tags["Primary"]; t != "" {
+				imgTags["Primary"] = t
+			}
+			if t := tags["Backdrop"]; t != "" {
+				item["BackdropImageTags"] = []string{t}
+			}
+			item["ImageTags"] = imgTags
+		}
+		// Real Emby omits CollectionType for mixed-content libraries;
+		// clients (e.g. VidHub) filter out unknown values like "mixed".
 		switch l.Type {
 		case "movie":
-			ct = "movies"
+			item["CollectionType"] = "movies"
 		case "series":
-			ct = "tvshows"
+			item["CollectionType"] = "tvshows"
 		}
-		items = append(items, map[string]any{
-			"Id":             "lib-" + strconv.FormatInt(l.ID, 10),
-			"Name":           l.Name,
-			"Type":           "CollectionFolder",
-			"CollectionType": ct,
-			"ServerId":       embyServerID,
-			"IsFolder":       true,
-			"ChildCount":     l.ItemCount,
-		})
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": len(items)})
 }
 
-func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
+func (s *server) embyLatestItems(w http.ResponseWriter, r *http.Request) {
+	// Emby returns a bare array for Latest, unlike Items.
 	user := currentUser(r)
 	var userID int64
 	if user != nil {
 		userID = user.ID
 	}
 	q := r.URL.Query()
-	parentID := q.Get("ParentId")
 	limit, _ := strconv.Atoi(q.Get("Limit"))
-	start, _ := strconv.Atoi(q.Get("StartIndex"))
-
-	// Children of a series/season.
-	if parentID != "" && !strings.HasPrefix(parentID, "lib-") {
-		pid, err := strconv.ParseInt(parentID, 10, 64)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad ParentId"})
+	if limit <= 0 {
+		limit = 20
+	}
+	// Nova local alignment: IsPlayed explicit wins; otherwise the
+	// user's Configuration.HidePlayedInLatest (default true) hides
+	// played items. GroupItems=false returns Episode for series libs.
+	fetchLimit := limit
+	isPlayed := q.Get("IsPlayed")
+	if isPlayed == "" && user != nil && user.HidePlayedInLatest {
+		isPlayed = "false"
+	}
+	if isPlayed != "" {
+		fetchLimit = 500
+	}
+	lq := library.ListQuery{Limit: fetchLimit, UserID: userID, Sort: "created"}
+	restrictQuery(&lq, user)
+	if strings.EqualFold(q.Get("GroupItems"), "false") {
+		if types := q.Get("IncludeItemTypes"); strings.Contains(strings.ToLower(types), "episode") {
+			lq.Type = "episode"
+		}
+	}
+	if parentID := q.Get("ParentId"); strings.HasPrefix(parentID, "lib-") {
+		lq.LibraryID, _ = strconv.ParseInt(strings.TrimPrefix(parentID, "lib-"), 10, 64)
+		if !canSeeLibrary(user, lq.LibraryID) {
+			writeJSON(w, http.StatusOK, []map[string]any{})
 			return
 		}
-		detail, err := s.deps.Library.GetItem(pid, userID)
-		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
-			return
-		}
-		items := []map[string]any{}
-		for _, c := range detail.Children {
-			var ud *library.UserData
-			if cd, err := s.deps.Library.GetItem(c.ID, userID); err == nil {
-				ud = cd.UserData
+		if dq := s.dynamicQueryFor(lq.LibraryID, userID, user); dq != nil {
+			keepType := lq.Type
+			lq = *dq
+			lq.Limit, lq.Sort = fetchLimit, "created"
+			if keepType != "" {
+				lq.Type = keepType
 			}
-			hasPrimary := false
-			if _, err := s.deps.Library.ImagePath(c.ID, "Primary"); err == nil {
-				hasPrimary = true
-			}
-			items = append(items, embyItemDTO(c, hasPrimary, ud))
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": len(items)})
+	}
+	summaries, _, err := s.deps.Library.ListItems(lq)
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
-
-	lq := library.ListQuery{Search: q.Get("SearchTerm"), Limit: limit, Offset: start, UserID: userID}
-	if strings.HasPrefix(parentID, "lib-") {
-		lq.LibraryID, _ = strconv.ParseInt(strings.TrimPrefix(parentID, "lib-"), 10, 64)
-	}
-	if types := q.Get("IncludeItemTypes"); types != "" {
-		first := strings.ToLower(strings.Split(types, ",")[0])
-		if first == "movie" || first == "series" || first == "season" || first == "episode" {
-			lq.Type = first
+	items := []map[string]any{}
+	for _, sum := range summaries {
+		if isPlayed != "" {
+			played := sum.UserData != nil && sum.UserData.Played
+			if (isPlayed == "true") != played {
+				continue
+			}
 		}
+		items = append(items, embySummaryDTO(sum))
+		if len(items) >= limit {
+			break
+		}
+	}
+	applyDTOOptions(items, r, user)
+	writeJSON(w, http.StatusOK, items) // Latest is a bare array; empty is []
+}
+
+func (s *server) embySimilarItems(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	user := currentUser(r)
+	var userID int64
+	if user != nil {
+		userID = user.ID
+	}
+	if !s.requireVisibleItem(w, user, id) {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("Limit"))
+	visible, restricted := visibleFor(user)
+	summaries, err := s.deps.Library.SimilarItemsVisible(id, userID, limit, visible, restricted)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
+		return
+	}
+	items := []map[string]any{}
+	for _, sum := range summaries {
+		items = append(items, embySummaryDTO(sum))
+	}
+	applyDTOOptions(items, r, user)
+	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": len(items)})
+}
+
+// --- Shows endpoints (VidHub/Emby clients) ---
+
+func (s *server) embyShowChildren(w http.ResponseWriter, r *http.Request, wantType string) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	userID := scopedUserID(r, getParam(r.URL.Query(), "UserId"))
+	if !s.requireVisibleItem(w, currentUser(r), id) {
+		return
+	}
+	lq := library.ListQuery{UserID: userID, Limit: clampLimit(getParam(r.URL.Query(), "Limit"), 500), Sort: "episode"}
+	restrictQuery(&lq, currentUser(r))
+	if wantType == "episode" {
+		// Episodes of a series flatten across seasons; SeasonId narrows.
+		if seasonID := getParam(r.URL.Query(), "SeasonId"); seasonID != "" {
+			lq.ParentID, _ = strconv.ParseInt(seasonID, 10, 64)
+		} else {
+			detail, err := s.deps.Library.GetItem(id, userID)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
+				return
+			}
+			if detail.Type == "series" {
+				lq.ParentID = id
+				lq.Recursive = true
+			} else {
+				lq.ParentID = id
+			}
+		}
+		lq.Types = []string{"episode"}
+	} else {
+		lq.ParentID = id
+		lq.Types = []string{wantType}
 	}
 	summaries, total, err := s.deps.Library.ListItems(lq)
 	if err != nil {
@@ -248,9 +592,147 @@ func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []map[string]any{}
 	for _, sum := range summaries {
-		items = append(items, embyItemDTO(sum.Item, sum.HasPrimary, sum.UserData))
+		items = append(items, embySummaryDTO(sum))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": total})
+	applyDTOOptions(items, r, currentUser(r))
+	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": total, "StartIndex": 0})
+}
+
+func (s *server) embyShowSeasons(w http.ResponseWriter, r *http.Request) {
+	s.embyShowChildren(w, r, "season")
+}
+
+func (s *server) embyShowEpisodes(w http.ResponseWriter, r *http.Request) {
+	s.embyShowChildren(w, r, "episode")
+}
+
+func (s *server) embyNextUp(w http.ResponseWriter, r *http.Request) {
+	// First unwatched episode of the series (or empty).
+	seriesID, _ := strconv.ParseInt(r.URL.Query().Get("SeriesId"), 10, 64)
+	items := []map[string]any{}
+	if seriesID == 0 {
+		user := currentUser(r)
+		var userID int64
+		if user != nil {
+			userID = user.ID
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("Limit"))
+		visible, restricted := visibleFor(user)
+		if summaries, err := s.deps.Library.NextUpItemsVisible(userID, limit, visible, restricted); err == nil {
+			for _, sum := range summaries {
+				items = append(items, s.embyEpisodeAwareDTO(sum, userID))
+			}
+		}
+		applyDTOOptions(items, r, user)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"Items": items, "TotalRecordCount": len(items), "StartIndex": 0,
+		})
+		return
+	}
+	if seriesID > 0 {
+		user := currentUser(r)
+		var userID int64
+		if user != nil {
+			userID = user.ID
+		}
+		if detail, err := s.deps.Library.GetItem(seriesID, userID); err == nil && s.canSeeItem(user, seriesID) {
+			seasons := append([]library.Item{}, detail.Children...)
+			sort.SliceStable(seasons, func(i, j int) bool {
+				return seasons[i].SeasonNumber != 0 && seasons[j].SeasonNumber == 0
+			})
+		outer:
+			for _, season := range seasons {
+				sd, err := s.deps.Library.GetItem(season.ID, userID)
+				if err != nil {
+					continue
+				}
+				for _, ep := range sd.Children {
+					var ud *library.UserData
+					if ed, err := s.deps.Library.GetItem(ep.ID, userID); err == nil {
+						ud = ed.UserData
+					}
+					if ud != nil && ud.Played {
+						continue
+					}
+					hasPrimary := false
+					if _, err := s.deps.Library.ImagePath(ep.ID, "Primary"); err == nil {
+						hasPrimary = true
+					}
+					items = append(items, embyItemDTO(ep, hasPrimary, ud))
+					break outer
+				}
+			}
+		}
+	}
+	applyDTOOptions(items, r, currentUser(r))
+	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": len(items)})
+}
+
+func (s *server) embyItemCounts(w http.ResponseWriter, r *http.Request) {
+	visible, restricted := visibleFor(currentUser(r))
+	counts, err := s.deps.Library.ItemCountsVisible(visible, restricted)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"MovieCount": counts["movie"], "SeriesCount": counts["series"], "EpisodeCount": counts["episode"],
+		"ItemCount": counts["total"], "ProgramCount": 0, "TrailerCount": 0,
+		"SongCount": 0, "AlbumCount": 0, "ArtistCount": 0, "MusicVideoCount": 0,
+		"BoxSetCount": 0, "BookCount": 0, "GameCount": 0, "GameSystemCount": 0,
+	})
+}
+
+func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
+	// User scope: path {id} (Users/{id}/Items) or ?UserId= (GET /Items).
+	rawUID := r.PathValue("id")
+	if rawUID == "" {
+		rawUID = getParam(r.URL.Query(), "UserId")
+	}
+	if !s.checkUserScope(w, r, rawUID) {
+		return
+	}
+	userID := scopedUserID(r, rawUID)
+	lq := parseItemsQuery(r, userID)
+	user := currentUser(r)
+	restrictQuery(&lq, user)
+	if lq.LibraryID > 0 {
+		if !canSeeLibrary(user, lq.LibraryID) {
+			writeJSON(w, http.StatusOK, map[string]any{"Items": []map[string]any{}, "TotalRecordCount": 0, "StartIndex": lq.Offset})
+			return
+		}
+		if dq := s.dynamicQueryFor(lq.LibraryID, userID, user); dq != nil {
+			// Dynamic library: rule filters + caller params overlay.
+			overlay := lq
+			lq = *dq
+			lq.Limit, lq.Offset, lq.Search = overlay.Limit, overlay.Offset, overlay.Search
+			if len(overlay.Types) > 0 {
+				lq.Types, lq.Type = overlay.Types, ""
+			}
+			lq.ExcludeTypes = overlay.ExcludeTypes
+			lq.IsPlayed, lq.IsFavorite, lq.IsResumable = overlay.IsPlayed, overlay.IsFavorite, overlay.IsResumable
+			if overlay.Sort != "" {
+				lq.Sort, lq.SortDesc = overlay.Sort, overlay.SortDesc
+			}
+		}
+	}
+	if lq.ParentID > 0 && !s.canSeeItem(user, lq.ParentID) {
+		writeJSON(w, http.StatusOK, map[string]any{"Items": []map[string]any{}, "TotalRecordCount": 0, "StartIndex": lq.Offset})
+		return
+	}
+	summaries, total, err := s.deps.Library.ListItems(lq)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	items := []map[string]any{}
+	for _, sum := range summaries {
+		items = append(items, embySummaryDTO(sum))
+	}
+	applyDTOOptions(items, r, user)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"Items": items, "TotalRecordCount": total, "StartIndex": lq.Offset,
+	})
 }
 
 func (s *server) embyResumeItems(w http.ResponseWriter, r *http.Request) {
@@ -259,18 +741,54 @@ func (s *server) embyResumeItems(w http.ResponseWriter, r *http.Request) {
 	if user != nil {
 		userID = user.ID
 	}
-	summaries, _, err := s.deps.Library.ListItems(library.ListQuery{Limit: 500, UserID: userID})
+	limit, _ := strconv.Atoi(r.URL.Query().Get("Limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	visible, restricted := visibleFor(user)
+	summaries, err := s.deps.Library.ResumeItemsVisible(userID, limit, visible, restricted)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	items := []map[string]any{}
-	for _, sum := range summaries {
-		if sum.UserData != nil && sum.UserData.PositionTicks > 0 && !sum.UserData.Played {
-			items = append(items, embyItemDTO(sum.Item, sum.HasPrimary, sum.UserData))
+	// 待 Nova 对照确认（小北建议口径）：IncludeNextUp 未传默认带下一集
+	// （位置 0），传 false 只回真进度；同剧只出现一条。
+	includeNextUp := !strings.EqualFold(r.URL.Query().Get("IncludeNextUp"), "false")
+	if includeNextUp && userID > 0 && len(summaries) < limit {
+		if next, err := s.deps.Library.NextUpItemsVisible(userID, limit, visible, restricted); err == nil {
+			seenSeries := map[int64]bool{}
+			seenItem := map[int64]bool{}
+			for _, sum := range summaries {
+				seenItem[sum.ID] = true
+				if sum.SeriesID > 0 {
+					seenSeries[sum.SeriesID] = true
+				}
+			}
+			for _, sum := range next {
+				if seenItem[sum.ID] || (sum.SeriesID > 0 && seenSeries[sum.SeriesID]) {
+					continue
+				}
+				summaries = append(summaries, sum)
+				if len(summaries) >= limit {
+					break
+				}
+			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"Items": items, "TotalRecordCount": len(items)})
+	items := []map[string]any{}
+	for _, sum := range summaries {
+		items = append(items, s.embyEpisodeAwareDTO(sum, userID))
+	}
+	applyDTOOptions(items, r, user)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"Items": items, "TotalRecordCount": len(items), "StartIndex": 0,
+	})
+}
+
+// embyEpisodeAwareDTO: summary DTOs already carry Series/Season names,
+// runtime and played percentage.
+func (s *server) embyEpisodeAwareDTO(sum library.ItemSummary, userID int64) map[string]any {
+	return embySummaryDTO(sum)
 }
 
 func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
@@ -288,30 +806,47 @@ func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
 	if user != nil {
 		userID = user.ID
 	}
+	if !s.requireVisibleItem(w, user, id) {
+		return
+	}
 	detail, err := s.deps.Library.GetItem(id, userID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
 		return
 	}
-	hasPrimary := false
-	for _, t := range detail.Images {
-		if t == "Primary" {
-			hasPrimary = true
-		}
+	var dto map[string]any
+	if sum, err := s.deps.Library.GetSummary(id, userID); err == nil {
+		dto = embySummaryDTO(*sum)
+	} else {
+		dto = embyItemDTO(detail.Item, false, detail.UserData)
 	}
-	dto := embyItemDTO(detail.Item, hasPrimary, detail.UserData)
+	dto["ChildCount"] = len(detail.Children)
 	genres := []string{}
+	genreItems := []map[string]any{}
 	studios := []map[string]any{}
 	for _, t := range detail.Tags {
 		if t.Kind == "genre" {
 			genres = append(genres, t.Name)
+			genreItems = append(genreItems, map[string]any{"Name": t.Name, "Id": strconv.FormatInt(t.ID, 10)})
 		}
 		if t.Kind == "studio" {
-			studios = append(studios, map[string]any{"Name": t.Name})
+			studios = append(studios, map[string]any{"Name": t.Name, "Id": strconv.FormatInt(t.ID, 10)})
 		}
 	}
 	dto["Genres"] = genres
+	dto["GenreItems"] = genreItems
 	dto["Studios"] = studios
+	dto["CanDelete"] = user.CanDelete()
+	dto["CanDownload"] = user.CanDownload()
+	if user.CanPlayback() {
+		dto["PlayAccess"] = "Full"
+	} else {
+		dto["PlayAccess"] = "None"
+	}
+	if len(detail.Files) > 0 {
+		dto["Container"] = library.ContainerOf(detail.Files[0].Path)
+		dto["MediaSourceCount"] = len(detail.Files)
+	}
 	if detail.Rating > 0 {
 		dto["CommunityRating"] = detail.Rating
 	}
@@ -320,17 +855,323 @@ func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	people := []map[string]any{}
 	for _, p := range detail.People {
-		people = append(people, map[string]any{"Id": strconv.FormatInt(p.ID, 10), "Name": p.Name, "Role": p.Character, "Type": p.Role})
+		person := map[string]any{"Id": strconv.FormatInt(p.ID, 10), "Name": p.Name, "Role": p.Character, "Type": p.Role}
+		if p.HasImage {
+			person["PrimaryImageTag"] = "1"
+			if info, err := os.Stat(p.ImagePath); err == nil {
+				person["PrimaryImageTag"] = strconv.FormatInt(info.ModTime().Unix(), 10)
+			}
+		}
+		people = append(people, person)
 	}
 	dto["People"] = people
 	if len(detail.Files) > 0 {
 		dto["RunTimeTicks"] = library.RuntimeTicks(detail.Files[0])
-		dto["MediaSources"] = s.embyMediaSources(detail)
+		dto["MediaSources"] = s.embyMediaSources(detail, currentUser(r), bearerToken(r), newPlaySessionID())
 	}
 	writeJSON(w, http.StatusOK, dto)
 }
 
-func (s *server) embyMediaSources(detail *library.ItemDetail) []map[string]any {
+type probeStream struct {
+	Index          int    `json:"index"`
+	CodecName      string `json:"codec_name"`
+	CodecType      string `json:"codec_type"`
+	Profile        string `json:"profile"`
+	Level          int    `json:"level"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	BitRate        string `json:"bit_rate"`
+	Channels       int    `json:"channels"`
+	ChannelLayout  string `json:"channel_layout"`
+	SampleRate     string `json:"sample_rate"`
+	ColorTransfer  string `json:"color_transfer"`
+	ColorPrimaries string `json:"color_primaries"`
+	ColorSpace     string `json:"color_space"`
+	Tags           struct {
+		Language string `json:"language"`
+		Title    string `json:"title"`
+		BPS      string `json:"BPS"`
+	} `json:"tags"`
+	Disposition struct {
+		Default         int `json:"default"`
+		Forced          int `json:"forced"`
+		AttachedPic     int `json:"attached_pic"`
+		HearingImpaired int `json:"hearing_impaired"`
+	} `json:"disposition"`
+	SideDataList []struct {
+		SideDataType string `json:"side_data_type"`
+	} `json:"side_data_list"`
+	AvgFrameRate string `json:"avg_frame_rate"`
+}
+
+// parseProbeStreams returns ffprobe streams, or nil when unprobed/invalid.
+func parseProbeStreams(f library.ItemFile) []probeStream {
+	if f.MediainfoJSON == "" {
+		return nil
+	}
+	var probe struct {
+		Streams []probeStream `json:"streams"`
+	}
+	if err := json.Unmarshal([]byte(f.MediainfoJSON), &probe); err != nil || len(probe.Streams) == 0 {
+		return nil
+	}
+	return probe.Streams
+}
+
+var textSubtitleCodecs = map[string]bool{
+	"subrip": true, "srt": true, "ass": true, "ssa": true, "webvtt": true,
+	"mov_text": true, "text": true, "ttml": true,
+}
+
+// mediaStreamsFromProbe builds Emby MediaStreams from stored ffprobe JSON;
+// falls back to a minimal video stream when not probed yet (codec left
+// empty rather than lying with the container name).
+func mediaStreamsFromProbe(f library.ItemFile) []map[string]any {
+	fallback := []map[string]any{{"Type": "Video", "Index": 0, "IsDefault": true, "IsExternal": false}}
+	streams := parseProbeStreams(f)
+	if len(streams) == 0 {
+		return fallback
+	}
+	out := []map[string]any{}
+	for _, st := range streams {
+		typ := ""
+		switch st.CodecType {
+		case "video":
+			if st.Disposition.AttachedPic == 1 {
+				continue // cover art, not a playable video stream
+			}
+			typ = "Video"
+		case "audio":
+			typ = "Audio"
+		case "subtitle":
+			typ = "Subtitle"
+		default:
+			continue
+		}
+		m := map[string]any{"Type": typ, "Index": st.Index, "Codec": st.CodecName,
+			"IsDefault": st.Disposition.Default == 1, "IsForced": st.Disposition.Forced == 1,
+			"IsExternal": false, "IsInterlaced": false}
+		if st.Profile != "" {
+			m["Profile"] = st.Profile
+		}
+		if st.Level > 0 {
+			m["Level"] = st.Level
+		}
+		if st.Width > 0 {
+			m["Width"] = st.Width
+		}
+		if st.Height > 0 {
+			m["Height"] = st.Height
+		}
+		if st.Width > 0 && st.Height > 0 {
+			g := gcd(st.Width, st.Height)
+			m["AspectRatio"] = strconv.Itoa(st.Width/g) + ":" + strconv.Itoa(st.Height/g)
+		}
+		bitRate := st.BitRate
+		if bitRate == "" {
+			bitRate = st.Tags.BPS
+		}
+		if br, err := strconv.ParseInt(bitRate, 10, 64); err == nil && br > 0 {
+			m["BitRate"] = br
+		}
+		if st.Channels > 0 {
+			m["Channels"] = st.Channels
+		}
+		if st.ChannelLayout != "" {
+			m["ChannelLayout"] = st.ChannelLayout
+		}
+		if sr, err := strconv.Atoi(st.SampleRate); err == nil && sr > 0 {
+			m["SampleRate"] = sr
+		}
+		lang := library.NormalizeLanguage(st.Tags.Language)
+		if lang != "" {
+			m["Language"] = lang
+		}
+		if st.Tags.Title != "" {
+			m["Title"] = st.Tags.Title
+		}
+		if typ == "Video" {
+			// HDR classification from color metadata / Dolby Vision side data.
+			videoRange, videoRangeType := "SDR", "SDR"
+			switch st.ColorTransfer {
+			case "smpte2084":
+				videoRange, videoRangeType = "HDR", "HDR10"
+			case "arib-std-b67":
+				videoRange, videoRangeType = "HDR", "HLG"
+			}
+			for _, sd := range st.SideDataList {
+				if strings.Contains(strings.ToLower(sd.SideDataType), "dovi") ||
+					strings.Contains(strings.ToLower(sd.SideDataType), "dolby vision") {
+					videoRange, videoRangeType = "HDR", "DolbyVision"
+				}
+			}
+			m["VideoRange"] = videoRange
+			m["VideoRangeType"] = videoRangeType
+			if st.AvgFrameRate != "" {
+				parts := strings.Split(st.AvgFrameRate, "/")
+				if len(parts) == 2 {
+					num, _ := strconv.ParseFloat(parts[0], 64)
+					den, _ := strconv.ParseFloat(parts[1], 64)
+					if den > 0 && num > 0 {
+						m["AverageFrameRate"] = num / den
+						m["RealFrameRate"] = num / den
+					}
+				}
+			}
+		}
+		if typ == "Audio" || typ == "Subtitle" {
+			m["DisplayTitle"] = streamDisplayTitle(st, lang)
+		}
+		if typ == "Subtitle" {
+			m["IsTextSubtitleStream"] = textSubtitleCodecs[strings.ToLower(st.CodecName)]
+			m["IsHearingImpaired"] = st.Disposition.HearingImpaired == 1
+			m["DeliveryMethod"] = "Embed"
+			m["SupportsExternalStream"] = false
+		}
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	// Default-track consistency: disposition.default wins; with no
+	// marked audio default the first audio track is default, so
+	// DefaultAudioStreamIndex and IsDefault agree.
+	hasDefaultAudio := false
+	for _, m := range out {
+		if m["Type"] == "Audio" && m["IsDefault"] == true {
+			hasDefaultAudio = true
+		}
+	}
+	if !hasDefaultAudio {
+		for _, m := range out {
+			if m["Type"] == "Audio" {
+				m["IsDefault"] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// streamDisplayTitle builds e.g. "eng - AAC - 5.1" / "chi - SRT" when
+// the stream has no title of its own.
+func streamDisplayTitle(st probeStream, lang string) string {
+	if st.Tags.Title != "" {
+		return st.Tags.Title
+	}
+	parts := []string{}
+	if lang != "" {
+		parts = append(parts, lang)
+	}
+	if st.CodecName != "" {
+		parts = append(parts, strings.ToUpper(st.CodecName))
+	}
+	if st.ChannelLayout != "" {
+		parts = append(parts, st.ChannelLayout)
+	} else if st.Channels > 0 {
+		parts = append(parts, strconv.Itoa(st.Channels)+"ch")
+	}
+	if st.Disposition.Forced == 1 {
+		parts = append(parts, "Forced")
+	}
+	return strings.Join(parts, " - ")
+}
+
+// externalSubtitleBase is the MediaStreams Index of the first external
+// subtitle: one past the highest container stream index (fallback video
+// stream occupies 0, so unprobed files start at 1). The subtitle
+// endpoint decodes with the same base, keeping PlaybackInfo and the
+// fetch URL consistent whether or not ffprobe data exists.
+func externalSubtitleBase(f library.ItemFile) int {
+	streams := parseProbeStreams(f)
+	if len(streams) == 0 {
+		return 1
+	}
+	maxIdx := -1
+	for _, st := range streams {
+		if st.Index > maxIdx {
+			maxIdx = st.Index
+		}
+	}
+	return maxIdx + 1
+}
+
+// mediaStreamsFromProbe builds Emby MediaStreams from stored ffprobe JSON;
+// falls back to a minimal video stream when not probed yet.
+func mediaMimeType(container string) string {
+	switch strings.ToLower(container) {
+	case "mp4", "m4v":
+		return "video/mp4"
+	case "mkv":
+		return "video/x-matroska"
+	case "webm":
+		return "video/webm"
+	case "avi":
+		return "video/x-msvideo"
+	case "mov":
+		return "video/quicktime"
+	case "ts", "m2ts":
+		return "video/mp2t"
+	case "mp3":
+		return "audio/mpeg"
+	case "flac":
+		return "audio/flac"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// externalSubtitleDisplayTitle mirrors Nova's observed form, e.g.
+// "中文（简体） (外挂 SRT)" / "English (外挂 SRT)"; unknown languages
+// fall back to the raw language code.
+func externalSubtitleDisplayTitle(sub library.Subtitle) string {
+	langName := map[string]string{
+		"chs": "中文（简体）", "chi": "中文（简体）", "zho": "中文（简体）",
+		"cht": "中文（繁体）", "eng": "English", "jpn": "日本語",
+		"kor": "한국어", "fra": "Français", "deu": "Deutsch",
+		"spa": "Español", "rus": "Русский", "por": "Português",
+		"ita": "Italiano", "ara": "العربية", "hin": "हिन्दी",
+		"tha": "ไทย", "vie": "Tiếng Việt",
+	}[strings.ToLower(sub.Language)]
+	if langName == "" {
+		langName = sub.Language
+	}
+	display := "外挂 " + strings.ToUpper(sub.Format)
+	if langName != "" {
+		display = langName + " (" + display + ")"
+	} else {
+		display = "(" + display + ")"
+	}
+	if sub.IsForced {
+		display += " Forced"
+	}
+	return display
+}
+
+// embyMediaSources builds MediaSources for detail/PlaybackInfo.
+// Non-admin users never see real paths: strm direct links (which may
+// embed cloud-drive tokens) and local absolute paths are reduced to the
+// file's base name. DirectStreamUrl and subtitle DeliveryUrl carry the
+// caller's token so player kernels following the URL don't get a 401.
+// URLs carry no /emby prefix (Nova form): VidHub prepends its server
+// base (/emby) to relative URLs, so /emby/Videos/... became
+// /emby/emby/Videos/... and 404'd (2026-12-23 real-device).
+func (s *server) embyMediaSources(detail *library.ItemDetail, user *auth.User, token, playSessionID string) []map[string]any {
+	tokenQ := ""
+	if token != "" {
+		tokenQ = "&api_key=" + url.QueryEscape(token)
+	}
+	sessionQ := ""
+	if playSessionID != "" {
+		sessionQ = "&PlaySessionId=" + url.QueryEscape(playSessionID)
+	}
 	out := []map[string]any{}
 	for _, f := range detail.Files {
 		protocol := "File"
@@ -339,38 +1180,116 @@ func (s *server) embyMediaSources(detail *library.ItemDetail) []map[string]any {
 			protocol = "Http"
 			path = f.StrmTarget
 		}
-		streams := []map[string]any{
-			{"Type": "Video", "Index": 0, "Codec": library.ContainerOf(f.Path)},
-		}
-		idx := 1
+		// Path only ever carries the file name; the strm target URL and
+		// server directory prefixes never leave in PlaybackInfo/detail.
+		path = filepath.Base(f.Path)
+		streams := mediaStreamsFromProbe(f)
+		idx := externalSubtitleBase(f)
 		for _, sub := range library.SubtitlesForFile(f.Path) {
-			streams = append(streams, map[string]any{
-				"Type":           "Subtitle",
-				"Index":          idx,
-				"Codec":          sub.Format,
-				"Language":       sub.Language,
-				"IsExternal":     true,
-				"DeliveryMethod": "External",
-				"Path":           sub.Path,
-			})
+			display := externalSubtitleDisplayTitle(sub)
+			m := map[string]any{
+				"Type":                   "Subtitle",
+				"Index":                  idx,
+				"Codec":                  sub.Format,
+				"Language":               sub.Language,
+				"IsExternal":             true,
+				"IsDefault":              sub.IsDefault,
+				"IsForced":               sub.IsForced,
+				"DisplayTitle":           display,
+				"DeliveryMethod":         "External",
+				"DeliveryFormat":         sub.Format,
+				"IsExternalUrl":          false,
+				"IsHearingImpaired":      false,
+				"IsChunkedResponse":      false,
+				"IsInterlaced":           false,
+				"IsTextSubtitleStream":   true,
+				"SupportsExternalStream": true,
+				"Path":                   filepath.Base(sub.Path),
+				"DeliveryUrl": "/Videos/" + strconv.FormatInt(detail.ID, 10) + "/" +
+					strconv.FormatInt(f.ID, 10) + "/Subtitles/" + strconv.Itoa(idx) +
+					"/0/Stream." + sub.Format + "?api_key=" + url.QueryEscape(token),
+			}
+			streams = append(streams, m)
 			idx++
 		}
-		out = append(out, map[string]any{
-			"Id":                   strconv.FormatInt(f.ID, 10),
-			"Path":                 path,
-			"Protocol":             protocol,
-			"Container":            library.ContainerOf(f.Path),
-			"Size":                 f.Size,
-			"Bitrate":              f.Bitrate,
-			"RunTimeTicks":         library.RuntimeTicks(f),
-			"SupportsDirectPlay":   true,
-			"SupportsDirectStream": true,
-			"SupportsTranscoding":  false,
-			"MediaStreams":         streams,
-			"Chapters":             s.embyChapters(detail.ID, f),
-		})
+		src := map[string]any{
+			"Id":                         strconv.FormatInt(f.ID, 10),
+			"Name":                       mediaSourceName(f, streams),
+			"Path":                       path,
+			"Protocol":                   protocol,
+			"IsRemote":                   protocol == "Http",
+			"Container":                  library.ContainerOf(f.Path),
+			"Size":                       f.Size,
+			"Bitrate":                    f.Bitrate,
+			"RunTimeTicks":               library.RuntimeTicks(f),
+			"SupportsDirectPlay":         true,
+			"DirectStreamUrl":            "/Videos/" + strconv.FormatInt(detail.ID, 10) + "/stream." + library.ContainerOf(f.Path) + "?Static=true&MediaSourceId=" + strconv.FormatInt(f.ID, 10) + sessionQ + tokenQ,
+			"SupportsDirectStream":       true,
+			"SupportsTranscoding":        false,
+			"Type":                       "Default",
+			"ItemId":                     strconv.FormatInt(detail.ID, 10),
+			"AddApiKeyToDirectStreamUrl": true,
+			"HasMixedProtocols":          false,
+			"MimeType":                   mediaMimeType(library.ContainerOf(f.Path)),
+			"RequiredHttpHeaders":        map[string]string{},
+			"SupportsProbing":            true,
+			"IsInfiniteStream":           false,
+			"ReadAtNativeFramerate":      false,
+			"RequiresOpening":            false,
+			"RequiresClosing":            false,
+			"RequiresLooping":            false,
+			"Formats":                    []string{library.ContainerOf(f.Path)},
+			"MediaStreams":               streams,
+			"Etag":                       strconv.FormatInt(f.ID, 10) + "-" + strconv.FormatInt(f.Size, 10) + "-" + strconv.FormatInt(f.Mtime, 10),
+			"Chapters":                   s.embyChapters(detail.ID, f),
+		}
+		if di, ok := defaultStreamIndex(streams, "Subtitle"); ok {
+			src["DefaultSubtitleStreamIndex"] = di
+		} else {
+			src["DefaultSubtitleStreamIndex"] = -1 // no default subtitle
+		}
+		if di, ok := defaultStreamIndex(streams, "Audio"); ok {
+			src["DefaultAudioStreamIndex"] = di
+		}
+		out = append(out, src)
 	}
 	return out
+}
+
+// defaultStreamIndex picks the IsDefault stream of a type, else the
+// first audio stream; subtitles without a default report none (omitted).
+func defaultStreamIndex(streams []map[string]any, typ string) (int, bool) {
+	first := -1
+	for _, st := range streams {
+		if st["Type"] != typ {
+			continue
+		}
+		idx, _ := st["Index"].(int)
+		if first < 0 {
+			first = idx
+		}
+		if d, _ := st["IsDefault"].(bool); d {
+			return idx, true
+		}
+	}
+	if typ == "Audio" && first >= 0 {
+		return first, true
+	}
+	return 0, false
+}
+
+// mediaSourceName is a version display name like "MKV 1080p".
+func mediaSourceName(f library.ItemFile, streams []map[string]any) string {
+	name := strings.ToUpper(library.ContainerOf(f.Path))
+	for _, st := range streams {
+		if st["Type"] == "Video" {
+			if h, _ := st["Height"].(int); h > 0 {
+				name += " " + strconv.Itoa(h) + "p"
+			}
+			break
+		}
+	}
+	return name
 }
 
 // embyChapters merges ffprobe chapters with intro/credits markers.
@@ -397,15 +1316,41 @@ func (s *server) embyChapters(itemID int64, f library.ItemFile) []map[string]any
 }
 
 func (s *server) embyPlaybackInfo(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	// Item id arrives as {id} (/Items/{id}/PlaybackInfo) or {itemId}
+	// (/Users/{userId}/Items/{itemId}/PlaybackInfo).
+	rawID := r.PathValue("id")
+	if rawID == "" {
+		rawID = r.PathValue("itemId")
+	}
+	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
 	}
 	user := currentUser(r)
+	// User-scoped spelling: the path user must be the caller, unless
+	// the caller is an admin or an API key (synthetic user, scope set).
+	if rawUID := r.PathValue("userId"); rawUID != "" {
+		uid, err := strconv.ParseInt(rawUID, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad user id"})
+			return
+		}
+		if user == nil || (user.APIKeyScope == "" && !user.IsAdmin && user.ID != uid) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "user mismatch"})
+			return
+		}
+	}
 	var userID int64
 	if user != nil {
 		userID = user.ID
+	}
+	if !s.requireVisibleItem(w, user, id) {
+		return
+	}
+	if !user.CanPlayback() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "playback not allowed"})
+		return
 	}
 	detail, err := s.deps.Library.GetItem(id, userID)
 	if err != nil {
@@ -416,10 +1361,21 @@ func (s *server) embyPlaybackInfo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no playable files"})
 		return
 	}
+	playSessionID := newPlaySessionID()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"MediaSources":  s.embyMediaSources(detail),
-		"PlaySessionId": fmt.Sprintf("hehe-%d", id),
+		"MediaSources":  s.embyMediaSources(detail, user, bearerToken(r), playSessionID),
+		"PlaySessionId": playSessionID,
 	})
+}
+
+// newPlaySessionID returns a unique id per PlaybackInfo call so
+// concurrent devices playing the same item don't overwrite each other.
+func newPlaySessionID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("hehe-%d", time.Now().UnixNano())
 }
 
 var videoContentTypes = map[string]string{
@@ -438,6 +1394,33 @@ func (s *server) embyStream(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
+	}
+	user := currentUser(r)
+	if !s.requireVisibleItem(w, user, id) {
+		return
+	}
+	if !user.CanPlayback() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "playback not allowed"})
+		return
+	}
+	if dl := r.URL.Query().Get("Download"); (dl == "true" || dl == "1") && !user.CanDownload() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "download not allowed"})
+		return
+	}
+	// Concurrent-stream limit on the stream itself, not only on
+	// Sessions reports (direct-link bypass). Range/seek requests of
+	// the same play session refresh the same entry.
+	if user.ID > 0 && user.MaxConcurrent > 0 {
+		sessionKey := r.URL.Query().Get("PlaySessionId")
+		if sessionKey == "" {
+			sessionKey = "stream:" + strconv.FormatInt(id, 10) + ":" + s.clientIP(r)
+		}
+		if !s.deps.PlayState.Track(playstate.Entry{
+			UserID: user.ID, UserName: user.Name, ItemID: id, SessionID: sessionKey,
+		}, user.MaxConcurrent) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "concurrent playback limit reached"})
+			return
+		}
 	}
 	detail, err := s.deps.Library.GetItem(id, 0)
 	if err != nil || len(detail.Files) == 0 {
@@ -469,7 +1452,7 @@ func (s *server) embyStream(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := os.Open(servePath)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not available: " + servePath})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "file not available"})
 		return
 	}
 	defer f.Close()
@@ -481,7 +1464,7 @@ func (s *server) embyStream(w http.ResponseWriter, r *http.Request) {
 	if ct, ok := videoContentTypes[strings.ToLower(filepath.Ext(servePath))]; ok {
 		w.Header().Set("Content-Type", ct)
 	}
-	http.ServeContent(w, r, filepath.Base(servePath), info.ModTime(), f)
+	http.ServeContent(maybeThrottle(w, user), r, filepath.Base(servePath), info.ModTime(), f)
 }
 
 func (s *server) embySubtitle(w http.ResponseWriter, r *http.Request) {
@@ -491,7 +1474,7 @@ func (s *server) embySubtitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	idx, err := strconv.Atoi(r.PathValue("idx"))
-	if err != nil || idx < 1 {
+	if err != nil || idx < 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad subtitle index"})
 		return
 	}
@@ -500,12 +1483,61 @@ func (s *server) embySubtitle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "media source not found"})
 		return
 	}
+	// Anonymous stays allowed (Nova 0.17.90); a presented token is
+	// checked against library visibility + playback permission.
+	if user := currentUser(r); user != nil {
+		if !s.requireVisibleItem(w, user, file.ItemID) {
+			return
+		}
+		if !user.CanPlayback() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "playback not allowed"})
+			return
+		}
+	}
 	subs := library.SubtitlesForFile(file.Path)
-	if idx-1 >= len(subs) {
+	pos := idx - externalSubtitleBase(*file)
+	if pos < 0 || pos >= len(subs) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "subtitle not found"})
 		return
 	}
-	http.ServeFile(w, r, subs[idx-1].Path)
+	sub := subs[pos]
+	data, err := os.ReadFile(sub.Path)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "subtitle not found"})
+		return
+	}
+	// GBK subtitles are transcoded to UTF-8; already-UTF-8 passes through.
+	// The {file} extension and ?Format=/?format= are advisory: a request
+	// for another format (or Infuse's empty Stream./Stream) gets the
+	// original format with its correct Content-Type, never mislabeled.
+	if !utf8.Valid(data) {
+		if decoded, _, err := transform.Bytes(simplifiedchinese.GBK.NewDecoder(), data); err == nil {
+			data = decoded
+		}
+	}
+	ct := "text/plain; charset=utf-8"
+	switch sub.Format {
+	case "srt":
+		ct = "application/x-subrip; charset=utf-8"
+	case "ass", "ssa":
+		ct = "text/x-ssa; charset=utf-8"
+	case "vtt":
+		ct = "text/vtt; charset=utf-8"
+	}
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private")
+	if match := r.Header.Get("If-None-Match"); match == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	var modTime time.Time
+	if info, err := os.Stat(sub.Path); err == nil {
+		modTime = info.ModTime()
+	}
+	http.ServeContent(w, r, "Stream."+sub.Format, modTime, bytes.NewReader(data))
 }
 
 type embySessionReport struct {
@@ -528,6 +1560,14 @@ func (s *server) embySessionReport(w http.ResponseWriter, r *http.Request, mode 
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if !s.canSeeItem(user, itemID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
+		return
+	}
+	if mode == 1 && !user.CanPlayback() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "playback not allowed"})
+		return
+	}
 	sessionKey := req.PlaySessionId
 	if sessionKey == "" {
 		sessionKey = "item:" + req.ItemId
@@ -546,6 +1586,13 @@ func (s *server) embySessionReport(w http.ResponseWriter, r *http.Request, mode 
 		if s.deps.Notify != nil {
 			s.deps.Notify.Notify(notify.EventPlaybackStart, "开始播放", user.Name+" 正在播放 "+name)
 		}
+	}
+	if mode == 0 {
+		// Refresh the TTL so long playbacks aren't expired mid-stream;
+		// registers the session if Playing was missed.
+		s.deps.PlayState.Track(playstate.Entry{
+			UserID: user.ID, UserName: user.Name, ItemID: itemID, SessionID: sessionKey,
+		}, user.MaxConcurrent)
 	}
 	if mode == 2 {
 		s.deps.PlayState.Untrack(user.ID, sessionKey)
@@ -601,6 +1648,9 @@ func (s *server) embyMarkPlayed(w http.ResponseWriter, r *http.Request, played b
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "login required"})
 		return
 	}
+	if !s.requireVisibleItem(w, user, itemID) {
+		return
+	}
 	if _, err := s.deps.Library.SetUserData(user.ID, itemID, &played, nil, nil); err != nil {
 		writeErr(w, err)
 		return
@@ -619,6 +1669,9 @@ func (s *server) embyMarkFavorite(w http.ResponseWriter, r *http.Request, fav bo
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "login required"})
 		return
 	}
+	if !s.requireVisibleItem(w, user, itemID) {
+		return
+	}
 	if _, err := s.deps.Library.SetUserData(user.ID, itemID, nil, &fav, nil); err != nil {
 		writeErr(w, err)
 		return
@@ -630,6 +1683,13 @@ func (s *server) embyDeleteItem(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	if !s.requireVisibleItem(w, currentUser(r), id) {
+		return
+	}
+	if !currentUser(r).CanDelete() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "deletion not allowed"})
 		return
 	}
 	if err := s.deps.Library.DeleteItem(id, true); err != nil {
@@ -644,6 +1704,13 @@ func (s *server) deleteItem(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	if !s.requireVisibleItem(w, currentUser(r), id) {
+		return
+	}
+	if !currentUser(r).CanDelete() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "deletion not allowed"})
 		return
 	}
 	deep := r.URL.Query().Get("deep") == "1" || r.URL.Query().Get("deep") == "true"
