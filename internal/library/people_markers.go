@@ -9,7 +9,7 @@ import (
 
 // ListPeople returns all people with hidden flags.
 func (s *Service) ListPeople() ([]Person, error) {
-	rows, err := s.db().Query(`SELECT id, name, tmdb_id, imdb_id, provider_ids, image_path, hidden, birthday, deathday, place_of_birth FROM people ORDER BY name, id`)
+	rows, err := s.db().Query(`SELECT id, name, tmdb_id, imdb_id, provider_ids, image_path, hidden, birthday, deathday, place_of_birth, overview FROM people ORDER BY name, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -19,7 +19,7 @@ func (s *Service) ListPeople() ([]Person, error) {
 		var p Person
 		var raw string
 		var hidden int
-		if err := rows.Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &hidden, &p.Birthday, &p.Deathday, &p.PlaceOfBirth); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &hidden, &p.Birthday, &p.Deathday, &p.PlaceOfBirth, &p.Overview); err != nil {
 			return nil, err
 		}
 		fillPersonIDs(&p, raw)
@@ -60,8 +60,8 @@ func (s *Service) GetPerson(id int64) (*Person, error) {
 	var p Person
 	var raw string
 	var hidden int
-	err := s.db().QueryRow(`SELECT id, name, tmdb_id, imdb_id, provider_ids, image_path, hidden, birthday, deathday, place_of_birth FROM people WHERE id = ?`, id).
-		Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &hidden, &p.Birthday, &p.Deathday, &p.PlaceOfBirth)
+	err := s.db().QueryRow(`SELECT id, name, tmdb_id, imdb_id, provider_ids, image_path, hidden, birthday, deathday, place_of_birth, overview FROM people WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImdbID, &raw, &p.ImagePath, &hidden, &p.Birthday, &p.Deathday, &p.PlaceOfBirth, &p.Overview)
 	if err != nil {
 		return nil, err
 	}

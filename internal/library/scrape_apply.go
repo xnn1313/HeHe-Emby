@@ -51,6 +51,20 @@ func (s *Service) ApplyScrape(itemID int64, d ScrapeData) error {
 	if s.IsLocked(itemID) {
 		return fmt.Errorf("item %d is locked", itemID)
 	}
+	locks, _ := s.ItemLocks(itemID)
+	if locks.IsLocked("name") { d.Name = "" }
+	if locks.IsLocked("originalName") { d.OriginalName = "" }
+	if locks.IsLocked("overview") { d.Overview = "" }
+	if locks.IsLocked("premiereDate") { d.PremiereDate = "" }
+	if locks.IsLocked("productionYear") { d.Year = 0 }
+	if locks.IsLocked("communityRating") { d.Rating = 0 }
+	if locks.IsLocked("providerIds") { d.TmdbID=""; d.ImdbID=""; d.ProviderIDs=nil }
+	if locks.IsLocked("genres") { d.Genres = nil }
+	if locks.IsLocked("studios") { d.Studios = nil }
+	if locks.IsLocked("people") { d.People = nil }
+	for typ, field := range map[string]string{"Primary":"primaryImage","Backdrop":"backdrop","Logo":"logo"} {
+		if locks.IsLocked(field) { delete(d.Images, typ); delete(d.ExtraImages, typ) }
+	}
 	now := time.Now().Unix()
 	// A successful apply clears the unmatched backoff / review candidate.
 	sets := []string{"scraped_at = ?", "updated_at = ?",

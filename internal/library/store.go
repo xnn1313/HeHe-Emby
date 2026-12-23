@@ -433,7 +433,7 @@ func scanItemExtra(row interface{ Scan(...any) error }, extra ...any) (*Item, er
 		&it.PremiereDate, &it.Path, &it.Rating, &it.ScrapedAt, &locked, &it.CreatedAt, &it.UpdatedAt,
 		&it.DoubanRating, &it.MDBListRating, &it.DoubanID, &it.OriginalName,
 		&it.ScrapeAttempts, &it.ScrapeNextRetryAt, &it.ScrapeCandidateTmdbID,
-		&it.ScrapeCandidateName, &it.ScrapeCandidateScore, &rawProviderIDs}
+		&it.ScrapeCandidateName, &it.ScrapeCandidateScore, &rawProviderIDs, &it.Tagline, &it.OfficialRating, &it.RuntimeMinutes, &it.Status, &it.EndDate}
 	err := row.Scan(append(dests, extra...)...)
 	if err != nil {
 		return nil, err
@@ -449,7 +449,7 @@ const itemCols = `id, library_id, parent_id, series_id, type, name, sort_name, y
 	tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, rating, scraped_at, locked, created_at, updated_at,
 	douban_rating, mdblist_rating, douban_id, original_name,
 	scrape_attempts, scrape_next_retry_at, scrape_candidate_tmdb_id, scrape_candidate_name, scrape_candidate_score,
-	provider_ids`
+	provider_ids, tagline, official_rating, runtime_minutes, status, end_date`
 
 // ListItems returns filtered items (top-level movies/series by default).
 func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
@@ -1045,8 +1045,8 @@ func (s *Service) ResumeItemsVisible(userID int64, limit int, visible []int64, r
 	}
 	rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+` FROM items i
 		JOIN user_data ud ON ud.item_id = i.id AND ud.user_id = ?
-		WHERE i.type IN ('movie','episode') AND ud.position_ticks > 0 AND ud.played = 0`+extra+`
-		ORDER BY ud.updated_at DESC, i.id DESC LIMIT ?`, append([]any{userID}, append(cargs, limit)...)...)
+		WHERE i.type IN ('movie','episode') AND ud.position_ticks > 0 AND ud.played = 0`+ResumeHiddenClause+extra+`
+		ORDER BY ud.updated_at DESC, i.id DESC LIMIT ?`, append([]any{userID, userID}, append(cargs, limit)...)...)
 	if err != nil {
 		return nil, err
 	}
