@@ -97,6 +97,11 @@ func (s *server) getPerson(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
 	}
+	visible, restricted := visibleFor(currentUser(r))
+	if !s.deps.Library.PersonVisible(id, visible, restricted) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
+		return
+	}
 	p, err := s.deps.Library.GetPerson(id)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
@@ -107,7 +112,13 @@ func (s *server) getPerson(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"person": p, "items": items})
+	filtered := items[:0]
+	for _, it := range items {
+		if canSeeLibrary(currentUser(r), it.LibraryID) {
+			filtered = append(filtered, it)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"person": p, "items": filtered})
 }
 
 func (s *server) mergePeople(w http.ResponseWriter, r *http.Request) {
@@ -149,6 +160,9 @@ func (s *server) getMarkers(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	if !s.requireVisibleItem(w, currentUser(r), id) {
 		return
 	}
 	markers, err := s.deps.Library.GetMarkers(id)
@@ -198,6 +212,9 @@ func (s *server) itemSubtitles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
 	}
+	if !s.requireVisibleItem(w, currentUser(r), id) {
+		return
+	}
 	detail, err := s.deps.Library.GetItem(id, 0)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
@@ -206,8 +223,12 @@ func (s *server) itemSubtitles(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, f := range detail.Files {
 		for _, sub := range library.SubtitlesForFile(f.Path) {
+			subPath := sub.Path
+			if u := currentUser(r); u == nil || !u.IsAdmin {
+				subPath = filepath.Base(sub.Path)
+			}
 			out = append(out, map[string]any{
-				"file_id": f.ID, "path": sub.Path, "name": filepath.Base(sub.Path),
+				"file_id": f.ID, "path": subPath, "name": filepath.Base(sub.Path),
 				"language": sub.Language, "format": sub.Format,
 			})
 		}

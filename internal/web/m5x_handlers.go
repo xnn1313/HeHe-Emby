@@ -245,6 +245,10 @@ func (s *server) libraryCover(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !canSeeLibrary(currentUser(r), id) {
+		http.NotFound(w, r)
+		return
+	}
 	animated := r.URL.Query().Get("animated") == "1"
 	p := s.deps.Cover.CoverPath(id, animated)
 	if p == "" && animated {

@@ -1,11 +1,13 @@
 package scrape
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // FFprobeAvailable reports whether ffprobe is on PATH.
@@ -21,7 +23,9 @@ func ProbeFile(path string) (string, int64, error) {
 	if strings.HasSuffix(strings.ToLower(path), ".iso") {
 		return `{"skipped":"iso"}`, 0, nil
 	}
-	cmd := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", path)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", path)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", 0, fmt.Errorf("ffprobe %s: %w", path, err)

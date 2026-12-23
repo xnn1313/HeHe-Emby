@@ -183,6 +183,7 @@ type Credits struct {
 type MovieDetails struct {
 	ID                  int     `json:"id"`
 	Title               string  `json:"title"`
+	OriginalTitle       string  `json:"original_title"`
 	Overview            string  `json:"overview"`
 	ReleaseDate         string  `json:"release_date"`
 	PosterPath          string  `json:"poster_path"`
@@ -208,6 +209,7 @@ func (c *Client) MovieDetails(id int) (*MovieDetails, error) {
 type TVDetails struct {
 	ID           int     `json:"id"`
 	Name         string  `json:"name"`
+	OriginalName string  `json:"original_name"`
 	Overview     string  `json:"overview"`
 	FirstAirDate string  `json:"first_air_date"`
 	PosterPath   string  `json:"poster_path"`

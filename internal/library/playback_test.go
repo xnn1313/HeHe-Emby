@@ -18,7 +18,7 @@ func TestSubtitlesAndRuntime(t *testing.T) {
 	if len(subs) != 2 {
 		t.Fatalf("subs = %+v, want 2", subs)
 	}
-	if subs[0].Format != "srt" || subs[1].Language != "zh" || subs[1].Format != "ass" {
+	if subs[0].Format != "srt" || subs[1].Language != "chi" || subs[1].Format != "ass" {
 		t.Fatalf("subs = %+v", subs)
 	}
 

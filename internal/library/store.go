@@ -1,9 +1,13 @@
 package library
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,6 +34,31 @@ func NewService(h *store.Holder) *Service {
 }
 
 func (s *Service) db() *store.DB { return s.store.Get().DB }
+
+// visibleClause builds a library-visibility WHERE fragment for alias
+// (e.g. "i"). restricted=false means unrestricted (admin/all folders).
+func visibleClause(alias string, visible []int64, restricted bool) (string, []any) {
+	if !restricted {
+		return "", nil
+	}
+	if len(visible) == 0 {
+		return "1=0", nil
+	}
+	ph := make([]string, len(visible))
+	args := make([]any, len(visible))
+	for i, id := range visible {
+		ph[i] = "?"
+		args[i] = id
+	}
+	return alias + ".library_id IN (" + strings.Join(ph, ",") + ")", args
+}
+
+// ItemLibraryID returns the owning library of an item.
+func (s *Service) ItemLibraryID(itemID int64) (int64, error) {
+	var libID int64
+	err := s.db().QueryRow(`SELECT library_id FROM items WHERE id = ?`, itemID).Scan(&libID)
+	return libID, err
+}
 
 // --- libraries ---
 
@@ -120,8 +149,8 @@ func (s *Service) ListLibraries() ([]Library, error) {
 		// Cover: first top-level item that has a backdrop or primary image.
 		var coverID int64
 		s.db().QueryRow(`SELECT i.id FROM items i JOIN item_images im ON im.item_id = i.id
-			WHERE i.library_id = ? AND i.parent_id = 0 AND im.type IN ('Backdrop','Primary')
-			ORDER BY i.added_at DESC LIMIT 1`, id).Scan(&coverID)
+			WHERE i.library_id = ? AND (i.parent_id IS NULL OR i.parent_id = 0) AND im.type IN ('Backdrop','Primary')
+			ORDER BY CASE im.type WHEN 'Backdrop' THEN 0 ELSE 1 END, i.created_at DESC, i.id DESC LIMIT 1`, id).Scan(&coverID)
 		l.CoverItemID = coverID
 		out = append(out, *l)
 	}
@@ -207,7 +236,7 @@ func scanItem(row interface{ Scan(...any) error }) (*Item, error) {
 	err := row.Scan(&it.ID, &it.LibraryID, &parent, &series, &it.Type, &it.Name, &it.SortName,
 		&it.Year, &it.Overview, &it.TmdbID, &it.ImdbID, &it.SeasonNumber, &it.EpisodeNumber,
 		&it.PremiereDate, &it.Path, &it.Rating, &it.ScrapedAt, &locked, &it.CreatedAt, &it.UpdatedAt,
-		&it.DoubanRating, &it.MDBListRating, &it.DoubanID)
+		&it.DoubanRating, &it.MDBListRating, &it.DoubanID, &it.OriginalName)
 	if err != nil {
 		return nil, err
 	}
@@ -219,32 +248,120 @@ func scanItem(row interface{ Scan(...any) error }) (*Item, error) {
 
 const itemCols = `id, library_id, parent_id, series_id, type, name, sort_name, year, overview,
 	tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, rating, scraped_at, locked, created_at, updated_at,
-	douban_rating, mdblist_rating, douban_id`
+	douban_rating, mdblist_rating, douban_id, original_name`
 
 // ListItems returns filtered items (top-level movies/series by default).
 func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
-	if q.Limit <= 0 || q.Limit > 500 {
+	if q.Limit == 0 {
 		q.Limit = 100
+	}
+	// Limit < 0 = count only (Emby Limit=0): empty page, real total.
+	if q.Limit > 500 {
+		q.Limit = 500
 	}
 	where := []string{"1=1"}
 	args := []any{}
+	ph := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = "?"
+		}
+		return strings.Join(parts, ",")
+	}
 	if q.LibraryID > 0 {
 		where = append(where, "i.library_id = ?")
 		args = append(args, q.LibraryID)
 	}
-	if q.Type != "" {
+	if clause, cargs := visibleClause("i", q.VisibleLibraryIDs, q.RestrictLibraries); clause != "" {
+		where = append(where, clause)
+		args = append(args, cargs...)
+	}
+	if len(q.IDs) > 0 {
+		where = append(where, "i.id IN ("+ph(len(q.IDs))+")")
+		for _, id := range q.IDs {
+			args = append(args, id)
+		}
+	}
+	if q.ParentID > 0 {
+		if q.Recursive {
+			// All descendants: seasons+episodes of a series (series_id),
+			// episodes of a season (parent_id), plus direct children.
+			where = append(where, "(i.parent_id = ? OR i.series_id = ?)")
+			args = append(args, q.ParentID, q.ParentID)
+		} else {
+			where = append(where, "i.parent_id = ?")
+			args = append(args, q.ParentID)
+		}
+	}
+	switch {
+	case len(q.Types) > 0:
+		where = append(where, "i.type IN ("+ph(len(q.Types))+")")
+		for _, t := range q.Types {
+			args = append(args, t)
+		}
+	case q.Type != "":
 		where = append(where, "i.type = ?")
 		args = append(args, q.Type)
-	} else {
+	case q.ParentID > 0 || q.Recursive:
+		// Children/descendants/recursive library listing: any type.
+	default:
 		where = append(where, "i.type IN ('movie','series')")
 	}
+	if len(q.ExcludeTypes) > 0 {
+		where = append(where, "i.type NOT IN ("+ph(len(q.ExcludeTypes))+")")
+		for _, t := range q.ExcludeTypes {
+			args = append(args, t)
+		}
+	}
 	if q.Search != "" {
-		where = append(where, "i.name "+s.db().Dialect().LikeOp()+" ?")
-		args = append(args, "%"+q.Search+"%")
+		like := s.db().Dialect().LikeOp()
+		term := strings.TrimSpace(q.Search)
+		// TMDB ID search: "tmdb:123" / "tmdb=123" exact, pure digits
+		// match tmdb_id or title (Nova 0.17.83 syntax unpublished).
+		tmdbID := ""
+		for _, pre := range []string{"tmdb:", "tmdb=", "tmdbid:", "tmdbid="} {
+			if strings.HasPrefix(strings.ToLower(term), pre) {
+				tmdbID = strings.TrimSpace(term[len(pre):])
+			}
+		}
+		isDigits := term != ""
+		for _, c := range term {
+			if c < '0' || c > '9' {
+				isDigits = false
+			}
+		}
+		switch {
+		case tmdbID != "":
+			where = append(where, "i.tmdb_id = ?")
+			args = append(args, tmdbID)
+		case isDigits:
+			where = append(where, "(i.tmdb_id = ? OR i.name "+like+" ?)")
+			args = append(args, term, "%"+term+"%")
+		default:
+			// Multi-word AND: every word must hit title/original/sort
+			// name or a person name (actor search, Nova 0.17.94).
+			for _, word := range strings.Fields(term) {
+				where = append(where, "(i.name "+like+" ? OR i.original_name "+like+" ? OR i.sort_name "+like+
+					" ? OR EXISTS (SELECT 1 FROM item_people ip JOIN people pp ON pp.id = ip.person_id WHERE ip.item_id = i.id AND pp.name "+like+" ?))")
+				w := "%" + word + "%"
+				args = append(args, w, w, w, w)
+			}
+		}
+	}
+	if q.NamePrefix != "" {
+		like := s.db().Dialect().LikeOp()
+		where = append(where, "(i.name "+like+" ? OR i.sort_name "+like+" ?)")
+		args = append(args, q.NamePrefix+"%", q.NamePrefix+"%")
 	}
 	if q.Year > 0 {
 		where = append(where, "i.year = ?")
 		args = append(args, q.Year)
+	}
+	if len(q.Years) > 0 {
+		where = append(where, "i.year IN ("+ph(len(q.Years))+")")
+		for _, y := range q.Years {
+			args = append(args, y)
+		}
 	}
 	if q.Genre != "" {
 		where = append(where, "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.kind='genre' AND t.name = ?)")
@@ -253,6 +370,49 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 	if q.Studio != "" {
 		where = append(where, "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.kind='studio' AND t.name = ?)")
 		args = append(args, q.Studio)
+	}
+	if len(q.GenreIDs) > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id IN ("+ph(len(q.GenreIDs))+"))")
+		for _, id := range q.GenreIDs {
+			args = append(args, id)
+		}
+	}
+	if len(q.GenreNames) > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.kind='genre' AND t.name IN ("+ph(len(q.GenreNames))+"))")
+		for _, n := range q.GenreNames {
+			args = append(args, n)
+		}
+	}
+	if len(q.PersonIDs) > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM item_people ip WHERE ip.item_id = i.id AND ip.person_id IN ("+ph(len(q.PersonIDs))+"))")
+		for _, id := range q.PersonIDs {
+			args = append(args, id)
+		}
+	}
+	if len(q.PersonNames) > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM item_people ip JOIN people pp ON pp.id = ip.person_id WHERE ip.item_id = i.id AND pp.name IN ("+ph(len(q.PersonNames))+"))")
+		for _, n := range q.PersonNames {
+			args = append(args, n)
+		}
+	}
+	// Per-user state filters (Filters/IsPlayed/IsFavorite). No user_data
+	// row means unplayed/unfavorite.
+	udCond := func(col string, want *bool) {
+		if want == nil {
+			return
+		}
+		if *want {
+			where = append(where, "EXISTS (SELECT 1 FROM user_data ud WHERE ud.item_id = i.id AND ud.user_id = ? AND ud."+col+" = 1)")
+		} else {
+			where = append(where, "NOT EXISTS (SELECT 1 FROM user_data ud WHERE ud.item_id = i.id AND ud.user_id = ? AND ud."+col+" = 1)")
+		}
+		args = append(args, q.UserID)
+	}
+	udCond("played", q.IsPlayed)
+	udCond("favorite", q.IsFavorite)
+	if q.IsResumable {
+		where = append(where, "EXISTS (SELECT 1 FROM user_data ud WHERE ud.item_id = i.id AND ud.user_id = ? AND ud.position_ticks > 0 AND ud.played = 0)")
+		args = append(args, q.UserID)
 	}
 	if q.YearMin > 0 {
 		where = append(where, "i.year >= ?")
@@ -274,46 +434,75 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 		args = append(args, q.RatingMin)
 	}
 	if len(q.GenresAny) > 0 {
-		ph := make([]string, len(q.GenresAny))
-		for i, g := range q.GenresAny {
-			ph[i] = "?"
+		where = append(where, "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.kind='genre' AND t.name IN ("+ph(len(q.GenresAny))+"))")
+		for _, g := range q.GenresAny {
 			args = append(args, g)
 		}
-		where = append(where, "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.kind='genre' AND t.name IN ("+strings.Join(ph, ",")+"))")
 	}
-	order := "i.sort_name ASC"
+	dir := func(defDesc bool) string {
+		desc := defDesc
+		if q.SortDesc != nil {
+			desc = *q.SortDesc
+		}
+		if desc {
+			return "DESC"
+		}
+		return "ASC"
+	}
+	order := "i.sort_name " + dir(false) + ", i.id ASC"
 	switch q.Sort {
 	case "year":
-		order = "i.year DESC, i.sort_name ASC"
+		order = "i.year " + dir(true) + ", i.sort_name ASC, i.id ASC"
 	case "created":
-		order = "i.created_at DESC"
+		order = "i.created_at " + dir(true) + ", i.sort_name ASC, i.id ASC"
 	case "rating":
-		order = "i.rating DESC, i.sort_name ASC"
+		order = "i.rating " + dir(true) + ", i.sort_name ASC, i.id ASC"
+	case "premiere":
+		order = "i.premiere_date " + dir(true) + ", i.sort_name ASC, i.id ASC"
+	case "random":
+		order = "RANDOM()"
+	case "dateplayed":
+		order = "(SELECT COALESCE(MAX(ud.updated_at),0) FROM user_data ud WHERE ud.item_id = i.id AND ud.user_id = " + fmt.Sprint(q.UserID) + ") " + dir(true) + ", i.sort_name ASC, i.id ASC"
+	case "episode":
+		order = "i.season_number ASC, i.episode_number ASC, i.sort_name ASC, i.id ASC"
 	}
 	w := strings.Join(where, " AND ")
 
-	// Cross-library merge: fetch a wide window, dedupe by TMDB id in memory,
-	// then paginate. (Libraries are small enough for this to be exact.)
+	// Cross-library merge: fetch in batches (no fixed cap; the old
+	// LIMIT 2000 silently truncated large libraries), dedupe by TMDB
+	// id in memory, then paginate.
 	if q.Merge {
-		rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+" FROM items i WHERE "+w+" ORDER BY "+order+" LIMIT 2000", args...)
-		if err != nil {
-			return nil, 0, err
-		}
 		var items []*Item
-		for rows.Next() {
-			it, err := scanItem(rows)
+		const batch = 2000
+		for offset := 0; ; offset += batch {
+			rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+" FROM items i WHERE "+w+" ORDER BY "+order+" LIMIT ? OFFSET ?",
+				append(append([]any{}, args...), batch, offset)...)
 			if err != nil {
-				rows.Close()
 				return nil, 0, err
 			}
-			items = append(items, it)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, 0, err
+			n := 0
+			for rows.Next() {
+				it, err := scanItem(rows)
+				if err != nil {
+					rows.Close()
+					return nil, 0, err
+				}
+				items = append(items, it)
+				n++
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, 0, err
+			}
+			if n < batch {
+				break
+			}
 		}
 		merged, alsoIn := mergeByTMDB(items)
 		total := len(merged)
+		if q.Limit < 0 {
+			return []ItemSummary{}, total, nil
+		}
 		if q.Offset > total {
 			return []ItemSummary{}, total, nil
 		}
@@ -327,6 +516,9 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 	var total int
 	if err := s.db().QueryRow("SELECT COUNT(*) FROM items i WHERE "+w, args...).Scan(&total); err != nil {
 		return nil, 0, err
+	}
+	if q.Limit < 0 {
+		return []ItemSummary{}, total, nil
 	}
 	rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+" FROM items i WHERE "+w+" ORDER BY "+order+" LIMIT ? OFFSET ?",
 		append(args, q.Limit, q.Offset)...)
@@ -348,32 +540,53 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	out := []ItemSummary{}
-	for _, it := range items {
-		sum := ItemSummary{Item: *it}
-		var imgCount, fileCount int
-		s.db().QueryRow(`SELECT COUNT(*) FROM item_images WHERE item_id = ? AND type='Primary'`, it.ID).Scan(&imgCount)
-		s.db().QueryRow(`SELECT COUNT(*) FROM item_files WHERE item_id = ?`, it.ID).Scan(&fileCount)
-		sum.HasPrimary = imgCount > 0
-		sum.Versions = fileCount
-		if q.UserID > 0 {
-			sum.UserData = s.getUserData(q.UserID, it.ID)
-		}
-		out = append(out, sum)
-	}
-	return out, total, nil
+	return s.summarize(items, q.UserID, nil), total, nil
 }
 
-// summarize enriches items with image/version counts and user data.
+// summarize enriches items with image tags, version/child counts,
+// runtime, series/season names and user data.
 func (s *Service) summarize(items []*Item, userID int64, alsoIn map[int64][]int64) []ItemSummary {
 	out := []ItemSummary{}
 	for _, it := range items {
-		sum := ItemSummary{Item: *it}
-		var imgCount, fileCount int
-		s.db().QueryRow(`SELECT COUNT(*) FROM item_images WHERE item_id = ? AND type='Primary'`, it.ID).Scan(&imgCount)
-		s.db().QueryRow(`SELECT COUNT(*) FROM item_files WHERE item_id = ?`, it.ID).Scan(&fileCount)
-		sum.HasPrimary = imgCount > 0
-		sum.Versions = fileCount
+		sum := ItemSummary{Item: *it, ImageTags: s.ImageTags(it.ID)}
+		sum.HasPrimary = sum.ImageTags["Primary"] != ""
+		s.db().QueryRow(`SELECT COUNT(*) FROM item_files WHERE item_id = ?`, it.ID).Scan(&sum.Versions)
+		s.db().QueryRow(`SELECT COUNT(*) FROM items WHERE parent_id = ?`, it.ID).Scan(&sum.ChildCount)
+		switch it.Type {
+		case "series":
+			s.db().QueryRow(`SELECT COUNT(*) FROM items WHERE series_id = ? AND type = 'episode'`, it.ID).Scan(&sum.RecursiveItemCount)
+		case "season":
+			sum.RecursiveItemCount = sum.ChildCount
+		}
+		var mediainfo string
+		if err := s.db().QueryRow(`SELECT mediainfo_json FROM item_files WHERE item_id = ? AND mediainfo_json <> '' ORDER BY bitrate DESC, size DESC LIMIT 1`, it.ID).Scan(&mediainfo); err == nil {
+			sum.RunTimeTicks = RuntimeTicks(ItemFile{MediainfoJSON: mediainfo})
+		}
+		if it.SeriesID > 0 {
+			s.db().QueryRow(`SELECT name FROM items WHERE id = ?`, it.SeriesID).Scan(&sum.SeriesName)
+		}
+		if it.Type == "episode" && it.ParentID > 0 {
+			s.db().QueryRow(`SELECT name FROM items WHERE id = ?`, it.ParentID).Scan(&sum.SeasonName)
+		}
+		if trows, err := s.db().Query(`SELECT t.id, t.name, t.kind FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.kind, t.name`, it.ID); err == nil {
+			for trows.Next() {
+				var tg Tag
+				if trows.Scan(&tg.ID, &tg.Name, &tg.Kind) == nil {
+					if tg.Kind == "genre" {
+						sum.GenreItems = append(sum.GenreItems, tg)
+					} else if tg.Kind == "studio" {
+						sum.StudioItems = append(sum.StudioItems, tg)
+					}
+				}
+			}
+			trows.Close()
+		}
+		if it.ParentID > 0 {
+			sum.ParentImageTags = s.ImageTags(it.ParentID)
+		}
+		if it.SeriesID > 0 {
+			sum.SeriesImageTags = s.ImageTags(it.SeriesID)
+		}
 		if userID > 0 {
 			sum.UserData = s.getUserData(userID, it.ID)
 		}
@@ -383,6 +596,157 @@ func (s *Service) summarize(items []*Item, userID int64, alsoIn map[int64][]int6
 		out = append(out, sum)
 	}
 	return out
+}
+
+// ImageTags returns type -> tag for an item's artwork. The tag hashes
+// path+size+mtime so replacing a poster invalidates client caches
+// (the old hardcoded "1" never did).
+func (s *Service) ImageTags(itemID int64) map[string]string {
+	rows, err := s.db().Query(`SELECT type, path FROM item_images WHERE item_id = ? ORDER BY type, id`, itemID)
+	if err != nil {
+		return map[string]string{}
+	}
+	type img struct{ typ, path string }
+	var imgs []img
+	for rows.Next() {
+		var im img
+		if rows.Scan(&im.typ, &im.path) == nil {
+			imgs = append(imgs, im)
+		}
+	}
+	rows.Close()
+	out := map[string]string{}
+	for _, im := range imgs {
+		if _, dup := out[im.typ]; dup {
+			continue // first image per type wins (Backdrop may have several)
+		}
+		key := im.path
+		if info, err := os.Stat(im.path); err == nil {
+			key = fmt.Sprintf("%s|%d|%d", im.path, info.Size(), info.ModTime().UnixNano())
+		}
+		sum := sha256.Sum256([]byte(key))
+		out[im.typ] = hex.EncodeToString(sum[:8])
+	}
+	return out
+}
+
+// TagList returns tags of a kind (genre/studio) with item counts,
+// optionally restricted to a library. Backs Emby Genres/Studios.
+func (s *Service) TagList(kind string, libraryID int64) ([]Tag, []int, error) {
+	return s.TagListVisible(kind, libraryID, nil, false)
+}
+
+// TagListVisible is TagList restricted to visible libraries.
+func (s *Service) TagListVisible(kind string, libraryID int64, visible []int64, restricted bool) ([]Tag, []int, error) {
+	q := `SELECT t.id, t.name, COUNT(DISTINCT i.id) FROM tags t
+		JOIN item_tags it ON it.tag_id = t.id JOIN items i ON i.id = it.item_id
+		WHERE t.kind = ?`
+	args := []any{kind}
+	if libraryID > 0 {
+		q += " AND i.library_id = ?"
+		args = append(args, libraryID)
+	}
+	if clause, cargs := visibleClause("i", visible, restricted); clause != "" {
+		q += " AND " + clause
+		args = append(args, cargs...)
+	}
+	q += " GROUP BY t.id, t.name ORDER BY t.name"
+	rows, err := s.db().Query(q, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	tags := []Tag{}
+	counts := []int{}
+	for rows.Next() {
+		var t Tag
+		var n int
+		if rows.Scan(&t.ID, &t.Name, &n) == nil {
+			t.Kind = kind
+			tags = append(tags, t)
+			counts = append(counts, n)
+		}
+	}
+	return tags, counts, rows.Err()
+}
+
+// PeopleList returns people (optionally only those in a library),
+// name-ordered and paginated. Backs Emby Persons.
+func (s *Service) PeopleList(libraryID int64, search string, limit, offset int) ([]Person, int, error) {
+	return s.PeopleListVisible(libraryID, search, limit, offset, nil, false)
+}
+
+// PeopleListVisible is PeopleList restricted to people appearing in
+// visible libraries (when restricted).
+func (s *Service) PeopleListVisible(libraryID int64, search string, limit, offset int, visible []int64, restricted bool) ([]Person, int, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	where := []string{"p.hidden = 0"}
+	args := []any{}
+	if libraryID > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM item_people ip JOIN items i ON i.id = ip.item_id WHERE ip.person_id = p.id AND i.library_id = ?)")
+		args = append(args, libraryID)
+	}
+	if restricted {
+		if len(visible) == 0 {
+			where = append(where, "1=0")
+		} else {
+			ph := make([]string, len(visible))
+			for i, id := range visible {
+				ph[i] = "?"
+				args = append(args, id)
+			}
+			where = append(where, "EXISTS (SELECT 1 FROM item_people ip JOIN items i ON i.id = ip.item_id WHERE ip.person_id = p.id AND i.library_id IN ("+strings.Join(ph, ",")+"))")
+		}
+	}
+	if search != "" {
+		where = append(where, "p.name "+s.db().Dialect().LikeOp()+" ?")
+		args = append(args, "%"+search+"%")
+	}
+	w := strings.Join(where, " AND ")
+	var total int
+	if err := s.db().QueryRow("SELECT COUNT(*) FROM people p WHERE "+w, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db().Query("SELECT p.id, p.name, p.tmdb_id, p.image_path FROM people p WHERE "+w+" ORDER BY p.name LIMIT ? OFFSET ?",
+		append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []Person{}
+	for rows.Next() {
+		var p Person
+		if rows.Scan(&p.ID, &p.Name, &p.TmdbID, &p.ImagePath) == nil {
+			p.HasImage = p.ImagePath != ""
+			out = append(out, p)
+		}
+	}
+	return out, total, rows.Err()
+}
+
+// PersonVisible reports whether a person appears in a visible library.
+func (s *Service) PersonVisible(personID int64, visible []int64, restricted bool) bool {
+	if !restricted {
+		return true
+	}
+	if len(visible) == 0 {
+		return false
+	}
+	ph := make([]string, len(visible))
+	args := []any{personID}
+	for i, id := range visible {
+		ph[i] = "?"
+		args = append(args, id)
+	}
+	var n int
+	err := s.db().QueryRow(`SELECT COUNT(*) FROM item_people ip JOIN items i ON i.id = ip.item_id
+		WHERE ip.person_id = ? AND i.library_id IN (`+strings.Join(ph, ",")+`)`, args...).Scan(&n)
+	return err == nil && n > 0
 }
 
 // mergeByTMDB collapses items sharing a non-empty TMDB id (same type),
@@ -485,34 +849,284 @@ func (s *Service) GetItem(id, userID int64) (*ItemDetail, error) {
 	return d, nil
 }
 
+// ResumeItems returns unfinished movies/episodes with a saved position,
+// most recently played first. Progress lives on episodes, so series
+// top-level items are intentionally not returned here.
+func (s *Service) ResumeItems(userID int64, limit int) ([]ItemSummary, error) {
+	return s.ResumeItemsVisible(userID, limit, nil, false)
+}
+
+// ResumeItemsVisible is ResumeItems restricted to visible libraries.
+func (s *Service) ResumeItemsVisible(userID int64, limit int, visible []int64, restricted bool) ([]ItemSummary, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	clause, cargs := visibleClause("i", visible, restricted)
+	extra := ""
+	if clause != "" {
+		extra = " AND " + clause
+	}
+	rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+` FROM items i
+		JOIN user_data ud ON ud.item_id = i.id AND ud.user_id = ?
+		WHERE i.type IN ('movie','episode') AND ud.position_ticks > 0 AND ud.played = 0`+extra+`
+		ORDER BY ud.updated_at DESC, i.id DESC LIMIT ?`, append([]any{userID}, append(cargs, limit)...)...)
+	if err != nil {
+		return nil, err
+	}
+	var items []*Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return s.summarize(items, userID, nil), nil
+}
+
+// NextUpItems returns, per series the user has started, the first
+// unwatched episode (specials/S00 never block regular seasons),
+// ordered by most recent viewing activity in that series.
+func (s *Service) NextUpItems(userID int64, limit int) ([]ItemSummary, error) {
+	return s.NextUpItemsVisible(userID, limit, nil, false)
+}
+
+// NextUpItemsVisible is NextUpItems restricted to visible libraries.
+func (s *Service) NextUpItemsVisible(userID int64, limit int, visible []int64, restricted bool) ([]ItemSummary, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	// Activity = any played/position user_data on an episode of the series.
+	clause, cargs := visibleClause("i", visible, restricted)
+	extra := ""
+	if clause != "" {
+		extra = " AND " + clause
+	}
+	rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+` FROM items i
+		LEFT JOIN user_data ud ON ud.item_id = i.id AND ud.user_id = ?
+		WHERE i.type = 'episode' AND i.series_id IS NOT NULL
+		AND COALESCE(ud.played, 0) = 0`+extra+`
+		AND EXISTS (SELECT 1 FROM user_data a JOIN items ae ON ae.id = a.item_id
+			WHERE a.user_id = ? AND ae.series_id = i.series_id
+			AND (a.played = 1 OR a.position_ticks > 0))
+		ORDER BY i.series_id,
+			CASE WHEN i.season_number = 0 THEN 1 ELSE 0 END,
+			i.season_number, i.episode_number, i.id`, append([]any{userID}, append(cargs, userID)...)...)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []*Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// First candidate per series wins; then order series by last activity.
+	first := map[int64]*Item{}
+	var seriesOrder []int64
+	for _, it := range candidates {
+		if _, ok := first[it.SeriesID]; !ok {
+			first[it.SeriesID] = it
+			seriesOrder = append(seriesOrder, it.SeriesID)
+		}
+	}
+	activity := map[int64]int64{}
+	arows, err := s.db().Query(`SELECT ae.series_id, MAX(a.updated_at) FROM user_data a
+		JOIN items ae ON ae.id = a.item_id
+		WHERE a.user_id = ? AND ae.series_id IS NOT NULL GROUP BY ae.series_id`, userID)
+	if err == nil {
+		for arows.Next() {
+			var sid, ts int64
+			if arows.Scan(&sid, &ts) == nil {
+				activity[sid] = ts
+			}
+		}
+		arows.Close()
+	}
+	sort.SliceStable(seriesOrder, func(i, j int) bool {
+		return activity[seriesOrder[i]] > activity[seriesOrder[j]]
+	})
+	var items []*Item
+	for _, sid := range seriesOrder {
+		items = append(items, first[sid])
+		if len(items) >= limit {
+			break
+		}
+	}
+	return s.summarize(items, userID, nil), nil
+}
+
+// ItemCounts returns real per-type counts across all libraries.
+func (s *Service) ItemCounts() (map[string]int, error) {
+	return s.ItemCountsVisible(nil, false)
+}
+
+// ItemCountsVisible counts only visible libraries when restricted.
+func (s *Service) ItemCountsVisible(visible []int64, restricted bool) (map[string]int, error) {
+	clause, cargs := visibleClause("items", visible, restricted)
+	q := `SELECT type, COUNT(*) FROM items`
+	if clause != "" {
+		q += " WHERE " + clause
+	}
+	q += " GROUP BY type"
+	rows, err := s.db().Query(q, cargs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{"movie": 0, "series": 0, "season": 0, "episode": 0}
+	total := 0
+	for rows.Next() {
+		var typ string
+		var n int
+		if err := rows.Scan(&typ, &n); err != nil {
+			return nil, err
+		}
+		out[typ] = n
+		total += n
+	}
+	out["total"] = total
+	return out, rows.Err()
+}
+
+// SimilarItems returns same-type items sharing genres with the given item
+// (most shared genres first, then rating). Without genre data it falls
+// back to same-library items ordered by rating/year proximity.
+func (s *Service) SimilarItems(itemID, userID int64, limit int) ([]ItemSummary, error) {
+	return s.SimilarItemsVisible(itemID, userID, limit, nil, false)
+}
+
+// SimilarItemsVisible is SimilarItems restricted to visible libraries.
+func (s *Service) SimilarItemsVisible(itemID, userID int64, limit int, visible []int64, restricted bool) ([]ItemSummary, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	detail, err := s.GetItem(itemID, userID)
+	if err != nil {
+		return nil, err
+	}
+	var genres []string
+	for _, t := range detail.Tags {
+		if t.Kind == "genre" {
+			genres = append(genres, t.Name)
+		}
+	}
+	var rows interface {
+		Next() bool
+		Scan(...any) error
+		Close() error
+		Err() error
+	}
+	if len(genres) > 0 {
+		ph := make([]string, len(genres))
+		args := []any{}
+		for i, g := range genres {
+			ph[i] = "?"
+			args = append(args, g)
+		}
+		// Shared-genre count as a correlated subquery for ordering.
+		clause, cargs := visibleClause("i", visible, restricted)
+		extra := ""
+		if clause != "" {
+			extra = " AND " + clause
+		}
+		q := "SELECT " + prefixCols("i", itemCols) + ` FROM items i
+			WHERE i.type = ? AND i.id <> ?` + extra + `
+			AND EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id
+				WHERE it.item_id = i.id AND t.kind = 'genre' AND t.name IN (` + strings.Join(ph, ",") + `))
+			ORDER BY (SELECT COUNT(*) FROM item_tags it2 JOIN tags t2 ON t2.id = it2.tag_id
+				WHERE it2.item_id = i.id AND t2.kind = 'genre' AND t2.name IN (` + strings.Join(ph, ",") + `)) DESC,
+				i.rating DESC, i.sort_name ASC LIMIT ?`
+		args = append(append([]any{detail.Type, itemID}, cargs...), args...)
+		for _, g := range genres {
+			args = append(args, g)
+		}
+		args = append(args, limit)
+		r, err := s.db().Query(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		rows = r
+	} else {
+		r, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+` FROM items i
+			WHERE i.type = ? AND i.id <> ? AND i.library_id = ?
+			ORDER BY i.rating DESC, ABS(i.year - ?) ASC, i.sort_name ASC LIMIT ?`,
+			detail.Type, itemID, detail.LibraryID, detail.Year, limit)
+		if err != nil {
+			return nil, err
+		}
+		rows = r
+	}
+	defer rows.Close()
+	var items []*Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return s.summarize(items, userID, nil), nil
+}
+
 // SearchHints returns matching items and people for a query.
 func (s *Service) SearchHints(query string, limit int) ([]ItemSummary, []Person, error) {
-	items, _, err := s.ListItems(ListQuery{Search: query, Limit: limit})
+	return s.SearchHintsVisible(query, limit, nil, false)
+}
+
+// SearchHintsVisible is SearchHints restricted to visible libraries.
+func (s *Service) SearchHintsVisible(query string, limit int, visible []int64, restricted bool) ([]ItemSummary, []Person, error) {
+	items, _, err := s.ListItems(ListQuery{Search: query, Limit: limit, VisibleLibraryIDs: visible, RestrictLibraries: restricted})
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := s.db().Query(`SELECT id, name FROM people WHERE name `+s.db().Dialect().LikeOp()+` ? ORDER BY name LIMIT ?`, "%"+query+"%", limit)
-	if err != nil {
+	people, _, perr := s.PeopleListVisible(0, query, limit, 0, visible, restricted)
+	if perr != nil {
 		return items, nil, nil
-	}
-	defer rows.Close()
-	people := []Person{}
-	for rows.Next() {
-		var p Person
-		if err := rows.Scan(&p.ID, &p.Name); err == nil {
-			people = append(people, p)
-		}
 	}
 	return items, people, nil
 }
 
 // Facets returns distinct genres/studios/years, optionally per library.
 func (s *Service) Facets(libraryID int64) (genres, studios []string, years []int, err error) {
+	return s.FacetsVisible(libraryID, nil, false)
+}
+
+// FacetsVisible is Facets restricted to visible libraries.
+func (s *Service) FacetsVisible(libraryID int64, visible []int64, restricted bool) (genres, studios []string, years []int, err error) {
 	q := `SELECT DISTINCT t.name FROM tags t JOIN item_tags it ON it.tag_id = t.id JOIN items i ON i.id = it.item_id WHERE t.kind = ?`
 	args := []any{}
 	if libraryID > 0 {
 		q += " AND i.library_id = ?"
 		args = append(args, libraryID)
+	}
+	if clause, cargs := visibleClause("i", visible, restricted); clause != "" {
+		q += " AND " + clause
+		args = append(args, cargs...)
 	}
 	q += " ORDER BY t.name"
 	for _, kind := range []string{"genre", "studio"} {
@@ -540,6 +1154,10 @@ func (s *Service) Facets(libraryID int64) (genres, studios []string, years []int
 		yq += " AND library_id = ?"
 		yargs = append(yargs, libraryID)
 	}
+	if clause, cargs := visibleClause("items", visible, restricted); clause != "" {
+		yq += " AND " + clause
+		yargs = append(yargs, cargs...)
+	}
 	yq += " ORDER BY year DESC"
 	rows, e := s.db().Query(yq, yargs...)
 	if e != nil {
@@ -560,12 +1178,13 @@ func (s *Service) Facets(libraryID int64) (genres, studios []string, years []int
 func (s *Service) getUserData(userID, itemID int64) *UserData {
 	var played, fav int
 	var pos int64
-	err := s.db().QueryRow(`SELECT played, favorite, position_ticks FROM user_data WHERE user_id = ? AND item_id = ?`, userID, itemID).
-		Scan(&played, &fav, &pos)
+	var updated int64
+	err := s.db().QueryRow(`SELECT played, favorite, position_ticks, updated_at FROM user_data WHERE user_id = ? AND item_id = ?`, userID, itemID).
+		Scan(&played, &fav, &pos, &updated)
 	if err != nil {
 		return &UserData{}
 	}
-	return &UserData{Played: played == 1, Favorite: fav == 1, PositionTicks: pos}
+	return &UserData{Played: played == 1, Favorite: fav == 1, PositionTicks: pos, UpdatedAt: updated}
 }
 
 // SetUserData upserts per-user state for an item.
@@ -603,4 +1222,14 @@ func (s *Service) LatestScan(libraryID int64) (*Scan, error) {
 		return nil, err
 	}
 	return &sc, nil
+}
+
+// GetSummary returns the enriched summary for one item.
+func (s *Service) GetSummary(id, userID int64) (*ItemSummary, error) {
+	it, err := scanItem(s.db().QueryRow("SELECT "+itemCols+" FROM items WHERE id = ?", id))
+	if err != nil {
+		return nil, err
+	}
+	out := s.summarize([]*Item{it}, userID, nil)
+	return &out[0], nil
 }

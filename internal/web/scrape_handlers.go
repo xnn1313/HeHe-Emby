@@ -218,6 +218,11 @@ func (s *server) personImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	visible, restricted := visibleFor(currentUser(r))
+	if !s.deps.Library.PersonVisible(id, visible, restricted) {
+		http.NotFound(w, r)
+		return
+	}
 	path, err := s.deps.Library.PersonImagePath(id)
 	if err != nil || path == "" {
 		http.NotFound(w, r)

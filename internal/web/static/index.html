@@ -889,6 +889,7 @@ async function admUsers(c){
       <button class="btn secondary" onclick="batchUsers('enable')">批量启用</button>
       <button class="btn secondary" onclick="batchUsers('disable')">批量禁用</button>
       <button class="btn secondary" onclick="batchUsers('make_admin')">批量设管理员</button>
+      <button class="btn secondary" onclick="batchPermDlg()">批量改权限</button>
       <button class="btn danger-soft" onclick="batchUsers('delete')">批量删除</button>
     </div>
     <div class="card" id="userlist"><div class="empty">加载中…</div></div>
@@ -896,11 +897,12 @@ async function admUsers(c){
   try{
     const j=await api('/api/admin/users');const us=j.users||[];
     window._users=us;
+    try{const lj=await api('/api/libraries');window._libs=lj.libraries||[]}catch(e){window._libs=[]}
     $('#userlist').innerHTML=`<table><tr><th></th><th>用户</th><th>角色</th><th>状态</th><th>同播上限</th><th>创建</th><th></th></tr>${
       us.map(u=>`<tr><td><input type="checkbox" class="usel" value="${u.id}"></td><td><strong>${esc(u.name)}</strong></td>
       <td>${u.is_admin?'<span class="badge">管理员</span>':'普通'}</td>
       <td>${u.disabled?'<span class="badge danger">已禁用</span>':'<span class="badge ok">启用</span>'}</td>
-      <td>${u.max_concurrent||'不限'}</td><td class="tiny muted">${fmtTime(u.created_at)}</td>
+      <td>${u.max_concurrent||'不限'}<div class="tiny muted">${u.is_admin?'全部库':(u.enable_all_folders?'全部库':('库 '+(u.enabled_folder_ids||[]).length+' 个'))}${u.enable_media_playback?'':' · 禁播'}${u.enable_content_deletion?' · 可删':''}</div></td><td class="tiny muted">${fmtTime(u.created_at)}</td>
       <td class="row"><button class="btn secondary sm" onclick="userDlg(${u.id})">编辑</button>
       <button class="btn secondary sm" onclick="kickUser(${u.id})">踢下线</button>
       <button class="btn danger-soft sm" onclick="delUser(${u.id})">删</button></td></tr>`).join('')}</table>`;
@@ -918,26 +920,68 @@ async function batchUsers(action){
   const run=async()=>{try{const j=await api('/api/admin/users/batch',{method:'POST',body:JSON.stringify({ids,action})});toast('已处理 '+j.affected+' 个');render()}catch(e){toast(e.message)}};
   if(action==='delete')confirmDlg('批量删除','删除选中的 '+ids.length+' 个用户？',run);else run();
 }
+function permFieldsHTML(u){
+  const libs=window._libs||[];
+  const all=u.enable_all_folders!==false;
+  const enabled=new Set(u.enabled_folder_ids||[]);
+  return `
+    <div class="switch-row"><span>可看全部媒体库</span><label class="switch"><input type="checkbox" id="us-allfolders" ${all?'checked':''} onchange="document.getElementById('us-libs').style.display=this.checked?'none':'block'"><span class="track"></span><span class="thumb"></span></label></div>
+    <div id="us-libs" style="display:${all?'none':'block'};margin:6px 0">
+      ${libs.length?libs.map(l=>`<label style="display:block;font-weight:normal"><input type="checkbox" class="us-lib" value="${l.id}" ${enabled.has(l.id)?'checked':''}> ${esc(l.name)}</label>`).join(''):'<span class="muted small">暂无媒体库</span>'}
+    </div>
+    <div class="switch-row"><span>允许播放</span><label class="switch"><input type="checkbox" id="us-play" ${u.enable_media_playback!==false?'checked':''}><span class="track"></span><span class="thumb"></span></label></div>
+    <div class="switch-row"><span>允许下载</span><label class="switch"><input type="checkbox" id="us-dl" ${u.enable_content_downloading!==false?'checked':''}><span class="track"></span><span class="thumb"></span></label></div>
+    <div class="switch-row"><span>允许删除内容</span><label class="switch"><input type="checkbox" id="us-del" ${u.enable_content_deletion?'checked':''}><span class="track"></span><span class="thumb"></span></label></div>
+    <div class="switch-row"><span>最新入库隐藏已看</span><label class="switch"><input type="checkbox" id="us-hidelatest" ${u.hide_played_in_latest!==false?'checked':''}><span class="track"></span><span class="thumb"></span></label></div>
+    <label>上传限速 Mbps（0=不限）</label><input id="us-up" type="number" min="0" value="${u.upload_limit_mbps||0}">`;
+}
+function readPermFields(){
+  return {enable_all_folders:$('#us-allfolders').checked,
+    enabled_folder_ids:Array.from(document.querySelectorAll('.us-lib:checked')).map(x=>parseInt(x.value)),
+    enable_media_playback:$('#us-play').checked,
+    enable_content_downloading:$('#us-dl').checked,
+    enable_content_deletion:$('#us-del').checked,
+    hide_played_in_latest:$('#us-hidelatest').checked,
+    upload_limit_mbps:parseInt($('#us-up').value)||0};
+}
 function userDlg(id){
-  const u=id?(window._users||[]).find(x=>x.id===id):{name:'',is_admin:false,disabled:false,max_concurrent:0};
+  const u=id?(window._users||[]).find(x=>x.id===id):{name:'',is_admin:false,disabled:false,max_concurrent:0,enable_all_folders:true,enabled_folder_ids:[],enable_media_playback:true,enable_content_downloading:true,enable_content_deletion:false,upload_limit_mbps:0,hide_played_in_latest:true};
   openModal(`<h3 style="margin-top:0">${id?'编辑用户':'新建用户'}</h3>
     <label>用户名</label><input id="us-name" value="${esc(u.name)}">
     <label>${id?'新密码（留空不改）':'密码（至少 6 位）'}</label><input id="us-pw" type="password">
     <label>同播上限（0=不限）</label><input id="us-mc" type="number" value="${u.max_concurrent||0}">
     <div class="switch-row"><span>管理员</span><label class="switch"><input type="checkbox" id="us-admin" ${u.is_admin?'checked':''}><span class="track"></span><span class="thumb"></span></label></div>
     <div class="switch-row"><span>禁用</span><label class="switch"><input type="checkbox" id="us-dis" ${u.disabled?'checked':''}><span class="track"></span><span class="thumb"></span></label></div>
+    ${permFieldsHTML(u)}
     <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">取消</button><button class="btn" onclick="saveUser(${id})">保存</button></div>`);
 }
 async function saveUser(id){
   try{
+    const perms=readPermFields();
     if(id){
-      const body={name:$('#us-name').value,is_admin:$('#us-admin').checked,disabled:$('#us-dis').checked,max_concurrent:parseInt($('#us-mc').value)||0};
+      const body={name:$('#us-name').value,is_admin:$('#us-admin').checked,disabled:$('#us-dis').checked,max_concurrent:parseInt($('#us-mc').value)||0,...perms};
       const pw=$('#us-pw').value;if(pw)body.password=pw;
       await api('/api/admin/users/'+id,{method:'PUT',body:JSON.stringify(body)});
     }else{
-      await api('/api/admin/users',{method:'POST',body:JSON.stringify({name:$('#us-name').value,password:$('#us-pw').value,is_admin:$('#us-admin').checked})});
+      await api('/api/admin/users',{method:'POST',body:JSON.stringify({name:$('#us-name').value,password:$('#us-pw').value,is_admin:$('#us-admin').checked,...perms})});
     }
     closeModal();toast('已保存');render();
+  }catch(e){toast(e.message)}
+}
+function batchPermDlg(){
+  const ids=selUsers();if(!ids.length){toast('先勾选用户');return}
+  const u={enable_all_folders:true,enabled_folder_ids:[],enable_media_playback:true,enable_content_downloading:true,enable_content_deletion:false,upload_limit_mbps:0,hide_played_in_latest:true};
+  openModal(`<h3 style="margin-top:0">批量改权限（${ids.length} 个用户）</h3>
+    <p class="muted small">管理员默认跳过。</p>
+    ${permFieldsHTML(u)}
+    <div class="switch-row"><span>包含管理员</span><label class="switch"><input type="checkbox" id="bp-admins"><span class="track"></span><span class="thumb"></span></label></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">取消</button><button class="btn" onclick="saveBatchPerm()">保存</button></div>`);
+}
+async function saveBatchPerm(){
+  try{
+    const ids=selUsers();
+    const j=await api('/api/admin/users/batch',{method:'POST',body:JSON.stringify({ids,action:'permissions',include_admins:$('#bp-admins').checked,...readPermFields()})});
+    closeModal();toast('已处理 '+j.affected+' 个');render();
   }catch(e){toast(e.message)}
 }
 async function delUser(id){confirmDlg('删除用户','确定删除这个用户？',async()=>{try{await api('/api/admin/users/'+id,{method:'DELETE'});render()}catch(e){toast(e.message)}})}
@@ -1103,7 +1147,7 @@ async function admSystem(c){
       <div class="row" style="margin-top:12px"><button class="btn" onclick="saveGeneral()">保存</button></div>
     </div>
     <h3>API 密钥</h3><div class="card" id="apikeys"><div class="empty">加载中…</div></div>
-    <div class="row" style="margin-top:8px"><input id="ak-name" placeholder="密钥备注名" style="flex:1;max-width:280px"><button class="btn secondary" onclick="createAPIKey()">新建密钥</button></div>
+    <div class="row" style="margin-top:8px"><input id="ak-name" placeholder="密钥备注名" style="flex:1;max-width:280px"><select id="ak-scope"><option value="readonly">只读</option><option value="admin">管理员</option></select><button class="btn secondary" onclick="createAPIKey()">新建密钥</button></div>
     <h3>诊断</h3><div class="card"><pre id="diagview">加载中…</pre>
     <div class="row" style="margin-top:8px"><button class="btn secondary sm" onclick="loadDiag()">刷新</button>
     <button class="btn secondary sm" onclick="window.open('/debug/pprof/?api_key='+encodeURIComponent(token()),'_blank')">pprof</button>
@@ -1134,14 +1178,14 @@ async function loadAPIKeys(){
   const el=$('#apikeys');if(!el)return;
   try{
     const j=await api('/api/admin/api-keys');const ks=j.api_keys||[];
-    el.innerHTML=ks.length?`<table><tr><th>备注</th><th>前缀</th><th>创建</th><th>最后使用</th><th></th></tr>${
-      ks.map(k=>`<tr><td>${esc(k.name)}</td><td class="tiny">${esc(k.prefix)}…</td><td class="tiny muted">${fmtTime(k.created_at)}</td><td class="tiny muted">${fmtTime(k.last_used_at)}</td>
+    el.innerHTML=ks.length?`<table><tr><th>备注</th><th>前缀</th><th>权限</th><th>创建</th><th>最后使用</th><th></th></tr>${
+      ks.map(k=>`<tr><td>${esc(k.name)}</td><td class="tiny">${esc(k.prefix)}…</td><td class="tiny">${k.scope==="readonly"?"只读":"管理员"}</td><td class="tiny muted">${fmtTime(k.created_at)}</td><td class="tiny muted">${fmtTime(k.last_used_at)}</td>
       <td><button class="btn danger-soft sm" onclick="delAPIKey(${k.id})">删</button></td></tr>`).join('')}</table>`:'<span class="muted small">还没有 API 密钥</span>';
   }catch(e){el.innerHTML='<p class="err small">'+esc(e.message)+'</p>'}
 }
 async function createAPIKey(){
   try{
-    const j=await api('/api/admin/api-keys',{method:'POST',body:JSON.stringify({name:$('#ak-name').value})});
+    const j=await api('/api/admin/api-keys',{method:'POST',body:JSON.stringify({name:$('#ak-name').value,scope:$('#ak-scope').value})});
     openModal(`<h3 style="margin-top:0">API 密钥已创建</h3><p class="muted small">只显示这一次，存好：</p><pre>${esc(j.api_key||'')}</pre><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" onclick="closeModal();loadAPIKeys()">好</button></div>`);
   }catch(e){toast(e.message)}
 }

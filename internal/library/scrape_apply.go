@@ -18,6 +18,7 @@ type ScrapedPerson struct {
 // ScrapeData is metadata fetched from an online source (TMDB) for one item.
 type ScrapeData struct {
 	Name         string
+	OriginalName string
 	Overview     string
 	PremiereDate string
 	TmdbID       string
@@ -46,6 +47,7 @@ func (s *Service) ApplyScrape(itemID int64, d ScrapeData) error {
 		}
 	}
 	add("name", d.Name, d.Name != "")
+	add("original_name", d.OriginalName, d.OriginalName != "")
 	add("overview", d.Overview, d.Overview != "")
 	add("premiere_date", d.PremiereDate, d.PremiereDate != "")
 	add("tmdb_id", d.TmdbID, d.TmdbID != "")

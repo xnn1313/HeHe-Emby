@@ -26,6 +26,7 @@ type Item struct {
 	SeriesID      int64   `json:"series_id,omitempty"`
 	Type          string  `json:"type"`
 	Name          string  `json:"name"`
+	OriginalName  string  `json:"original_name,omitempty"`
 	SortName      string  `json:"sort_name,omitempty"`
 	Year          int     `json:"year,omitempty"`
 	Overview      string  `json:"overview,omitempty"`
@@ -91,6 +92,7 @@ type UserData struct {
 	Played        bool  `json:"played"`
 	Favorite      bool  `json:"favorite"`
 	PositionTicks int64 `json:"position_ticks"`
+	UpdatedAt     int64 `json:"updated_at,omitempty"`
 }
 
 // ItemDetail is the full detail view of an item.
@@ -107,10 +109,20 @@ type ItemDetail struct {
 // ItemSummary is the list view of an item.
 type ItemSummary struct {
 	Item
-	HasPrimary bool      `json:"has_primary"`
-	Versions   int       `json:"versions"`
-	UserData   *UserData `json:"user_data,omitempty"`
-	AlsoIn     []int64   `json:"also_in,omitempty"` // other library ids after cross-library merge
+	HasPrimary         bool              `json:"has_primary"`
+	Versions           int               `json:"versions"`
+	UserData           *UserData         `json:"user_data,omitempty"`
+	AlsoIn             []int64           `json:"also_in,omitempty"`    // other library ids after cross-library merge
+	ImageTags          map[string]string `json:"image_tags,omitempty"` // type -> content tag (changes with the file)
+	ChildCount         int               `json:"child_count,omitempty"`
+	RecursiveItemCount int               `json:"recursive_item_count,omitempty"`
+	RunTimeTicks       int64             `json:"run_time_ticks,omitempty"`
+	SeriesName         string            `json:"series_name,omitempty"`
+	SeasonName         string            `json:"season_name,omitempty"`
+	GenreItems         []Tag             `json:"genre_items,omitempty"`
+	StudioItems        []Tag             `json:"studio_items,omitempty"`
+	ParentImageTags    map[string]string `json:"-"` // season/series artwork
+	SeriesImageTags    map[string]string `json:"-"`
 }
 
 // Scan is one scan run record.
@@ -128,17 +140,36 @@ type Scan struct {
 
 // ListQuery filters item lists.
 type ListQuery struct {
-	LibraryID int64
-	Type      string
-	Search    string
-	Genre     string
-	Studio    string
-	Year      int
-	Sort      string // name | year | created
-	Limit     int
-	Offset    int
-	UserID    int64
-	Merge     bool // cross-library merge by TMDB id
+	LibraryID    int64
+	ParentID     int64 // children of a series/season (or descendants when Recursive)
+	Recursive    bool  // with LibraryID: all types in library; with ParentID: all descendants
+	Type         string
+	Types        []string // multi-type filter (IncludeItemTypes); wins over Type
+	ExcludeTypes []string
+	Search       string
+	Genre        string
+	Studio       string
+	Year         int
+	Years        []int
+	GenreIDs     []int64
+	PersonIDs    []int64
+	GenreNames   []string
+	PersonNames  []string
+	IsPlayed     *bool
+	IsFavorite   *bool
+	IsResumable  bool   // has position, not played
+	Sort         string // name | year | created | rating | premiere | random | dateplayed
+	SortDesc     *bool  // nil keeps the sort key's historical default direction
+	Limit        int
+	Offset       int
+	UserID       int64
+	Merge        bool // cross-library merge by TMDB id
+	// Library permission restriction (batch 3): when RestrictLibraries
+	// is true only VisibleLibraryIDs are returned (empty = none).
+	RestrictLibraries bool
+	VisibleLibraryIDs []int64
+	IDs               []int64 // Ids= batch fetch; other filters still apply
+	NamePrefix        string  // NameStartsWith
 	// Dynamic-library rule filters (all optional).
 	YearMin      int
 	YearMax      int

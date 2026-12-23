@@ -152,7 +152,7 @@ func TestSetupLoginAPIKeyFlow(t *testing.T) {
 		t.Fatalf("api-key admin status = %d", rec.Code)
 	}
 	// Unhandled Emby route is counted.
-	do(t, h, "GET", "/emby/Plugins", nil, "")
+	do(t, h, "GET", "/emby/QuickConnect/Enabled", nil, "")
 	c, out = do(t, h, "GET", "/api/admin/unhandled", nil, token)
 	if c != 200 {
 		t.Fatalf("unhandled = %d", c)

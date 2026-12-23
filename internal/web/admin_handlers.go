@@ -16,6 +16,37 @@ import (
 	"hehe-emby/internal/scheduler"
 )
 
+// permFields carries library-permission fields shared by user
+// create/update/batch requests.
+type permFields struct {
+	EnableAllFolders         *bool   `json:"enable_all_folders"`
+	EnabledFolderIDs         []int64 `json:"enabled_folder_ids"`
+	EnableMediaPlayback      *bool   `json:"enable_media_playback"`
+	EnableContentDownloading *bool   `json:"enable_content_downloading"`
+	EnableContentDeletion    *bool   `json:"enable_content_deletion"`
+	UploadLimitMbps          *int    `json:"upload_limit_mbps"`
+	HidePlayedInLatest       *bool   `json:"hide_played_in_latest"`
+	MaxConcurrentPerm        *int    `json:"max_concurrent_perm"`
+}
+
+func (pf permFields) hasPerms() bool {
+	return pf.EnableAllFolders != nil || pf.EnabledFolderIDs != nil ||
+		pf.EnableMediaPlayback != nil || pf.EnableContentDownloading != nil ||
+		pf.EnableContentDeletion != nil || pf.UploadLimitMbps != nil || pf.HidePlayedInLatest != nil
+}
+
+func (pf permFields) toUpdate() auth.UserUpdate {
+	return auth.UserUpdate{
+		EnableAllFolders: pf.EnableAllFolders, EnabledFolderIDs: pf.EnabledFolderIDs,
+		EnableMediaPlayback:      pf.EnableMediaPlayback,
+		EnableContentDownloading: pf.EnableContentDownloading,
+		EnableContentDeletion:    pf.EnableContentDeletion,
+		UploadLimitMbps:          pf.UploadLimitMbps,
+		HidePlayedInLatest:       pf.HidePlayedInLatest,
+		MaxConcurrent:            pf.MaxConcurrentPerm,
+	}
+}
+
 // --- users (M4) ---
 
 func (s *server) adminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +63,7 @@ func (s *server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Password string `json:"password"`
 		IsAdmin  bool   `json:"is_admin"`
+		permFields
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
@@ -41,6 +73,11 @@ func (s *server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	if req.hasPerms() {
+		if u2, err := s.deps.Auth.UpdateUser(u.ID, req.toUpdate()); err == nil {
+			u = u2
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
 }
@@ -57,15 +94,16 @@ func (s *server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		Disabled      *bool   `json:"disabled"`
 		MaxConcurrent *int    `json:"max_concurrent"`
 		Password      *string `json:"password"`
+		permFields
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
 		return
 	}
-	u, err := s.deps.Auth.UpdateUser(id, auth.UserUpdate{
-		Name: req.Name, IsAdmin: req.IsAdmin, Disabled: req.Disabled,
-		MaxConcurrent: req.MaxConcurrent, Password: req.Password,
-	})
+	up := req.toUpdate()
+	up.Name, up.IsAdmin, up.Disabled = req.Name, req.IsAdmin, req.Disabled
+	up.MaxConcurrent, up.Password = req.MaxConcurrent, req.Password
+	u, err := s.deps.Auth.UpdateUser(id, up)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -88,10 +126,12 @@ func (s *server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) adminBatchUsers(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs      []int64 `json:"ids"`
-		Action   string  `json:"action"` // enable | disable | make_admin | remove_admin | delete
-		IsAdmin  *bool   `json:"is_admin"`
-		Disabled *bool   `json:"disabled"`
+		IDs           []int64 `json:"ids"`
+		Action        string  `json:"action"` // enable | disable | make_admin | remove_admin | delete | permissions
+		IsAdmin       *bool   `json:"is_admin"`
+		Disabled      *bool   `json:"disabled"`
+		IncludeAdmins bool    `json:"include_admins"`
+		permFields
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
@@ -112,6 +152,11 @@ func (s *server) adminBatchUsers(w http.ResponseWriter, r *http.Request) {
 		req.IsAdmin = &f
 	case "delete":
 		n, _ := s.deps.Auth.BatchDeleteUsers(req.IDs)
+		writeJSON(w, http.StatusOK, map[string]any{"affected": n})
+		return
+	case "permissions":
+		// Batch library permissions; admins skipped unless opted in.
+		n, _ := s.deps.Auth.BatchUpdatePermissions(req.IDs, req.toUpdate(), req.IncludeAdmins)
 		writeJSON(w, http.StatusOK, map[string]any{"affected": n})
 		return
 	}

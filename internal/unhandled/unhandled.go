@@ -4,6 +4,8 @@ package unhandled
 
 import (
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,10 +26,59 @@ type Tracker struct {
 // New creates an empty tracker.
 func New() *Tracker { return &Tracker{stats: map[string]*Stat{}} }
 
-// Record notes one hit on a route.
+// Normalize collapses id-like path segments (numeric, lib-N, long hex)
+// to {id} so statistics group by route template, not per item.
+func Normalize(route string) string {
+	method, path, found := strings.Cut(route, " ")
+	if !found {
+		method, path = "", route
+	}
+	segs := strings.Split(path, "/")
+	for i, seg := range segs {
+		if isIDSegment(seg) {
+			segs[i] = "{id}"
+		}
+	}
+	if method == "" {
+		return strings.Join(segs, "/")
+	}
+	return method + " " + strings.Join(segs, "/")
+}
+
+func isIDSegment(seg string) bool {
+	if seg == "" {
+		return false
+	}
+	if strings.HasPrefix(seg, "lib-") {
+		_, err := strconv.ParseInt(seg[4:], 10, 64)
+		return err == nil
+	}
+	if _, err := strconv.ParseInt(seg, 10, 64); err == nil {
+		return true
+	}
+	if len(seg) >= 16 {
+		hexish := true
+		for _, c := range seg {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == '-') {
+				hexish = false
+				break
+			}
+		}
+		return hexish
+	}
+	return false
+}
+
+// Record notes one hit on a route (normalized to its template).
 func (t *Tracker) Record(route string) {
+	route = Normalize(route)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if len(t.stats) >= 500 {
+		if _, ok := t.stats[route]; !ok {
+			return // cap: don't grow unbounded on junk paths
+		}
+	}
 	s, ok := t.stats[route]
 	if !ok {
 		s = &Stat{Route: route}

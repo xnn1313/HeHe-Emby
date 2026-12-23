@@ -69,3 +69,34 @@ func (s *Service) SetPrefs(userID int64, patch map[string]any) (map[string]any, 
 	}
 	return cur, nil
 }
+
+// GetDisplayPrefs returns a user's Emby DisplayPreferences document for
+// one preference id/client pair (empty map when never stored).
+func (s *Service) GetDisplayPrefs(userID int64, prefID, client string) (map[string]any, error) {
+	var raw string
+	err := s.st().DB.QueryRow(`SELECT data FROM display_prefs WHERE user_id = ? AND pref_id = ? AND client = ?`,
+		userID, prefID, client).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return map[string]any{}, nil
+	}
+	return out, nil
+}
+
+// SetDisplayPrefs stores (replacing) a DisplayPreferences document.
+func (s *Service) SetDisplayPrefs(userID int64, prefID, client string, data map[string]any) error {
+	b, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	_, err = s.st().DB.Exec(`INSERT INTO display_prefs(user_id, pref_id, client, data) VALUES (?, ?, ?, ?)
+		ON CONFLICT(user_id, pref_id, client) DO UPDATE SET data = excluded.data`,
+		userID, prefID, client, string(b))
+	return err
+}
