@@ -150,7 +150,7 @@ func folderIDsToStrings(ids []int64) []string {
 	return out
 }
 
-// PolicyMap projects the full Emby Policy document (40+ fields, no
+// PolicyMap projects the full Emby Policy document (46 fields, no
 // nulls, arrays always present).
 func PolicyMap(u *User) map[string]any {
 	extra := u.PolicyExtra
@@ -189,18 +189,22 @@ func PolicyMap(u *User) map[string]any {
 		"MaxActiveSessions":                u.MaxConcurrent,
 		"RemoteClientBitrateLimit":         remoteBitrate,
 		// constant (feature does not exist here)
-		"IsHiddenRemotely":                false,
-		"EnableAllChannels":               false,
-		"EnabledChannels":                 []string{},
-		"EnableAudioPlaybackTranscoding":  false,
-		"EnableVideoPlaybackTranscoding":  false,
-		"EnablePlaybackRemuxing":          false,
-		"EnableSyncTranscoding":           false,
-		"EnableMediaConversion":           false,
-		"EnableLiveTvAccess":              false,
-		"EnableLiveTvManagement":          false,
-		"EnableCameraUpload":              false,
+		"IsHiddenRemotely":               false,
+		"IsHiddenFromUnusedDevices":      false,
+		"EnableAllChannels":              false,
+		"EnabledChannels":                []string{},
+		"EnableAudioPlaybackTranscoding": false,
+		"EnableVideoPlaybackTranscoding": false,
+		"EnablePlaybackRemuxing":         false,
+		"EnableSyncTranscoding":          false,
+		"EnableMediaConversion":          false,
+		"EnableLiveTvAccess":             false,
+		"EnableLiveTvManagement":         false,
+		"EnableCameraUpload":             false,
+		// Sharing is dual-emitted under both spellings clients use
+		// (EnableSharing / AllowSharingPersonalItems), always false.
 		"EnableSharing":                   false,
+		"AllowSharingPersonalItems":       false,
 		"EnablePublicSharing":             false,
 		"EnableRemoteControlOfOtherUsers": false,
 		"EnableSharedDeviceControl":       false,
@@ -227,13 +231,21 @@ func PolicyMap(u *User) map[string]any {
 	return out
 }
 
+// policyConstantKeys are projected as constants; write-back of any
+// of them is accepted and ignored (never stored in policy_extra).
+// EnableSharing and AllowSharingPersonalItems are the same switch
+// under two spellings: either may arrive alone, and on conflict
+// AllowSharingPersonalItems would win - moot while both are the
+// constant false.
 var policyConstantKeys = map[string]bool{
-	"IsHiddenRemotely": true, "EnableAllChannels": true, "EnabledChannels": true,
+	"IsHiddenRemotely": true, "IsHiddenFromUnusedDevices": true,
+	"EnableAllChannels": true, "EnabledChannels": true,
 	"EnableAudioPlaybackTranscoding": true, "EnableVideoPlaybackTranscoding": true,
 	"EnablePlaybackRemuxing": true, "EnableSyncTranscoding": true,
 	"EnableMediaConversion": true, "EnableLiveTvAccess": true,
 	"EnableLiveTvManagement": true, "EnableCameraUpload": true,
-	"EnableSharing": true, "EnablePublicSharing": true,
+	"EnableSharing": true, "AllowSharingPersonalItems": true,
+	"EnablePublicSharing":             true,
 	"EnableRemoteControlOfOtherUsers": true, "EnableSharedDeviceControl": true,
 	"AuthenticationProviderId": true, "EnableAllTags": true,
 }
@@ -314,6 +326,12 @@ func (s *Service) ApplyPolicy(id int64, in map[string]any) (*User, error) {
 	for k, v := range cur.PolicyExtra {
 		extra[k] = v
 	}
+	// Constants added after rows may already carry them as unknown
+	// keys in policy_extra: drop the stale copies so they never
+	// resurface (projection already overrides them with false).
+	delete(extra, "IsHiddenFromUnusedDevices")
+	delete(extra, "EnableSharing")
+	delete(extra, "AllowSharingPersonalItems")
 	up := UserUpdate{}
 	boolField := func(key string, dst **bool) {
 		if v, ok := in[key]; ok {

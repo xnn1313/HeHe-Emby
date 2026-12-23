@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,7 +44,7 @@ import (
 	"hehe-emby/internal/web"
 )
 
-const version = "0.18.0"
+const version = "0.23.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -74,10 +76,17 @@ func run() error {
 
 	// Pending restore (staged from the admin UI): SQLite swaps the DB file
 	// before opening; PostgreSQL applies its dump after the server starts.
+	pendingInfo := backup.PendingRestoreInfo(cfg.ConfigDir)
 	pendingRestore := backup.PendingRestore(cfg.ConfigDir)
-	if pendingRestore != "" && cfg.Database != "builtin" && cfg.Database != "external" {
+	selectiveRestore := pendingInfo != nil && len(pendingInfo.Categories) > 0
+	restoreErr := error(nil)
+	restoreApplied := false
+	if pendingRestore != "" && !selectiveRestore && cfg.Database != "builtin" && cfg.Database != "external" {
 		if err := applySQLiteRestore(cfg, pendingRestore, log); err != nil {
 			log.Error("restore failed, continuing with current database", "err", err)
+			restoreErr = err
+		} else {
+			restoreApplied = true
 		}
 	}
 
@@ -87,15 +96,39 @@ func run() error {
 		return err
 	}
 	holder := store.NewHolder(st)
-	if pendingRestore != "" && (cfg.Database == "builtin" || cfg.Database == "external") {
+	if selectiveRestore {
+		// Batch 7: category restore touches only the selected tables.
+		if err := applySelectiveRestore(cfg, holder, pendingInfo, log); err != nil {
+			log.Error("selective restore failed, continuing", "err", err)
+			restoreErr = err
+		} else {
+			restoreApplied = true
+		}
+		backup.WriteRestoreResult(cfg.ConfigDir, backup.RestoreResult{
+			Backup: pendingInfo.Name, Categories: pendingInfo.Categories,
+			OK: restoreErr == nil, Error: errString(restoreErr),
+		})
+		os.Remove(filepath.Join(cfg.ConfigDir, "restore-pending.json"))
+	} else if pendingRestore != "" && (cfg.Database == "builtin" || cfg.Database == "external") {
 		if err := applyPGRestore(cfg, dbm, pendingRestore, log); err != nil {
 			log.Error("postgres restore failed, continuing with current database", "err", err)
+			restoreErr = err
+		} else {
+			restoreApplied = true
 		}
 	}
 	defer func() {
 		holder.Get().Close()
 		dbm.stopPG()
 	}()
+
+	if pendingRestore != "" && !selectiveRestore {
+		backup.WriteRestoreResult(cfg.ConfigDir, backup.RestoreResult{
+			Backup: filepath.Base(pendingRestore), OK: restoreErr == nil,
+			Error: errString(restoreErr),
+		})
+	}
+	_ = restoreApplied
 
 	// Memory limit: settings table wins over config file after first change.
 	mb := cfg.EffectiveMemoryLimitMB()
@@ -133,8 +166,9 @@ func run() error {
 		return dbm.snapshot(holder, tmpPath)
 	}, logs.Logger("backup"))
 	activitySvc := activity.NewService(holder, logs.Logger("activity"))
+	activitySvc.OnEvent = notifySvc.HandleActivity
 	schedSvc := scheduler.NewService(holder, func(ctx context.Context, kind string, libraryID int64, progress func(int)) (string, error) {
-		return runScheduledTask(ctx, kind, libraryID, progress, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log)
+		return runScheduledTask(ctx, kind, libraryID, progress, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log, coverSvc)
 	}, logs.Logger("scheduler"))
 	playState := playstate.New()
 	startedAt := time.Now()
@@ -224,10 +258,10 @@ func run() error {
 			return strings.Join(lines, "\n")
 		},
 		Scan: func(libraryID int64) (string, error) {
-			return runScheduledTask(context.Background(), scheduler.KindScan, libraryID, func(int) {}, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log)
+			return runScheduledTask(context.Background(), scheduler.KindScan, libraryID, func(int) {}, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log, coverSvc)
 		},
 		Backup: func() (string, error) {
-			return runScheduledTask(context.Background(), scheduler.KindBackup, 0, func(int) {}, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log)
+			return runScheduledTask(context.Background(), scheduler.KindBackup, 0, func(int) {}, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log, coverSvc)
 		},
 		Restart: func() { os.Exit(0) },
 	}, logs.Logger("tgbot"))
@@ -282,8 +316,19 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go activitySvc.Start(ctx)
+	go notifySvc.Start(ctx)
 	go schedSvc.Start(ctx)
 	go tgBot.Start(ctx)
+	go sampleMetrics(ctx, holder, log)
+	activitySvc.Emit(activity.TypeSystemStarted, "", "system", "",
+		map[string]any{"version": version})
+	if restoreApplied {
+		activitySvc.Emit(activity.TypeBackupRestored, "", "system", pendingRestore,
+			map[string]any{"name": pendingRestore, "applied": true})
+	} else if restoreErr != nil {
+		activitySvc.Emit(activity.TypeBackupFailed, "", "system", pendingRestore,
+			map[string]any{"name": pendingRestore, "error": restoreErr.Error(), "stage": "restore-apply"})
+	}
 	go func() {
 		<-ctx.Done()
 		pluginMgr.StopAll()
@@ -433,6 +478,42 @@ func findPGBin(name, binDir string) (string, error) {
 	return "", fmt.Errorf("%s not found", name)
 }
 
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// applySelectiveRestore imports only the selected categories' tables.
+func applySelectiveRestore(cfg *config.Config, holder *store.Holder, info *backup.PendingInfo, log *slog.Logger) error {
+	st := holder.Get()
+	for _, cat := range info.Categories {
+		if cat == "metadata" {
+			tmp, err := os.MkdirTemp("", "nova-restore-meta-*")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(tmp)
+			if err := backup.ExtractTo(info.Backup, tmp); err != nil {
+				return err
+			}
+			restoreConfigFiles(cfg, tmp, log)
+			continue
+		}
+		data, err := backup.ReadTableDump(info.Backup, cat)
+		if err != nil {
+			return err
+		}
+		n, err := st.ImportTables(data)
+		if err != nil {
+			return fmt.Errorf("category %s: %w", cat, err)
+		}
+		log.Info("selective restore category applied", "category", cat, "rows", n)
+	}
+	return nil
+}
+
 // applySQLiteRestore swaps in the staged backup's database + config before
 // the store opens. The previous DB is kept as hehe.db.prev-<ts>.
 func applySQLiteRestore(cfg *config.Config, zipPath string, log *slog.Logger) error {
@@ -543,7 +624,7 @@ func fileExists(p string) bool {
 
 // --- scheduled tasks (M4) ---
 
-func runScheduledTask(ctx context.Context, kind string, libraryID int64, progress func(int), libSvc *library.Service, scrapeSvc *scrape.Service, backupSvc *backup.Service, notifySvc *notify.Service, activitySvc *activity.Service, holder *store.Holder, log *slog.Logger) (string, error) {
+func runScheduledTask(ctx context.Context, kind string, libraryID int64, progress func(int), libSvc *library.Service, scrapeSvc *scrape.Service, backupSvc *backup.Service, notifySvc *notify.Service, activitySvc *activity.Service, holder *store.Holder, log *slog.Logger, coverSvc *cover.Service) (string, error) {
 	st := holder.Get()
 	switch kind {
 	case scheduler.KindScan:
@@ -557,8 +638,14 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 				return "", err
 			}
 			progress(i * 100 / max(1, len(libs)))
+			activitySvc.Emit(activity.TypeLibraryScanStarted, "", "scheduler",
+				fmt.Sprintf("library:%d", l.ID),
+				map[string]any{"library_id": l.ID, "name": l.Name})
 			scan, err := libSvc.ScanLibrary(l.ID)
 			if err != nil {
+				activitySvc.Emit(activity.TypeLibraryScanFailed, "", "scheduler",
+					fmt.Sprintf("library:%d", l.ID),
+					map[string]any{"library_id": l.ID, "name": l.Name, "error": err.Error()})
 				return "", err
 			}
 			added += scan.Added
@@ -593,7 +680,12 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 			}
 		}
 		if added > 0 {
-			notifySvc.Notify(notify.EventLibraryNew, "媒体库更新", fmt.Sprintf("新增 %d 项", added))
+			activitySvc.Emit(activity.TypeItemAdded, "", "scheduler", "",
+				map[string]any{"count": added})
+		}
+		if updated > 0 {
+			activitySvc.Emit(activity.TypeItemUpdated, "", "scheduler", "",
+				map[string]any{"count": updated})
 		}
 		return fmt.Sprintf("added %d, updated %d, removed %d", added, updated, removed), nil
 	case scheduler.KindScrape:
@@ -614,7 +706,10 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 			matched += m
 			failed += f
 		}
-		notifySvc.Notify(notify.EventScrapeDone, "刮削完成", fmt.Sprintf("匹配 %d，失败 %d", matched, failed))
+		if failed > 0 {
+			activitySvc.Emit(activity.TypeMetadataScrapeFailed, "", "scheduler", "",
+				map[string]any{"matched": matched, "failed": failed})
+		}
 		return fmt.Sprintf("matched %d, failed %d", matched, failed), nil
 	case scheduler.KindProbe:
 		libs, err := targetLibraries(libSvc, libraryID)
@@ -642,12 +737,51 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 				keep = n
 			}
 		}
-		meta, _ := st.GetSetting(notify.SettingBackupMeta)
-		info, err := backupSvc.Create(meta == "1", keep)
+		keepDays := 0
+		if v, _ := st.GetSetting("backup_keep_days"); v != "" {
+			keepDays, _ = strconv.Atoi(v)
+		}
+		var cats []string
+		if v, _ := st.GetSetting("backup_categories"); v != "" {
+			json.Unmarshal([]byte(v), &cats)
+		}
+		if len(cats) == 0 {
+			if meta, _ := st.GetSetting(notify.SettingBackupMeta); meta != "1" {
+				for _, c := range backup.AllCategoryKeys() {
+					if c != "metadata" {
+						cats = append(cats, c)
+					}
+				}
+			}
+		}
+		norm, _ := backup.NormalizeCategories(cats)
+		tables := map[string][]byte{}
+		counts := map[string]int64{}
+		for _, cat := range norm {
+			c, _ := backup.CategoryByKey(cat)
+			if len(c.Tables) == 0 {
+				continue
+			}
+			data, n, err := st.ExportTables(c.Tables)
+			if err != nil {
+				activitySvc.Emit(activity.TypeBackupFailed, "", "scheduler", "",
+					map[string]any{"error": err.Error()})
+				return "", err
+			}
+			tables[cat] = data
+			counts[cat] = n
+		}
+		info, err := backupSvc.CreateSelective(backup.CreateOptions{
+			Categories: norm, Trigger: "scheduled", Keep: keep, KeepDays: keepDays,
+			Tables: tables, RowCounts: counts,
+		})
 		if err != nil {
+			activitySvc.Emit(activity.TypeBackupFailed, "", "scheduler", "",
+				map[string]any{"error": err.Error()})
 			return "", err
 		}
-		notifySvc.Notify(notify.EventBackupDone, "备份完成", info.Name)
+		activitySvc.Emit(activity.TypeBackupCreated, "", "scheduler", info.Name,
+			map[string]any{"name": info.Name, "size": info.Size})
 		return "created " + info.Name, nil
 	case scheduler.KindDBOptimize:
 		if st.Dialect().IsPostgres() {
@@ -663,6 +797,39 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 			return "", err
 		}
 		return "VACUUM+ANALYZE done", nil
+	case scheduler.KindCover:
+		var opts struct {
+			LibraryIDs []int64 `json:"library_ids"`
+			Force      bool    `json:"force"`
+		}
+		_ = json.Unmarshal(scheduler.OptionsFromContext(ctx), &opts)
+		ids := opts.LibraryIDs
+		if libraryID > 0 && len(ids) == 0 {
+			ids = []int64{libraryID}
+		}
+		results, err := coverSvc.BatchGenerate(ctx, ids, opts.Force, progress)
+		lines := []string{}
+		var done, skipped, failed int
+		for _, r := range results {
+			line := fmt.Sprintf("library %d: %s", r.LibraryID, r.Status)
+			if r.Error != "" {
+				line += " (" + r.Error + ")"
+			}
+			lines = append(lines, line)
+			switch r.Status {
+			case "done":
+				done++
+			case "skipped-manual":
+				skipped++
+			case "failed":
+				failed++
+			}
+		}
+		summary := fmt.Sprintf("cover batch done=%d skipped-manual=%d failed=%d\n%s", done, skipped, failed, strings.Join(lines, "\n"))
+		if err != nil {
+			return summary, err
+		}
+		return summary, nil
 	case scheduler.KindCacheCleanup:
 		libSvc.PruneImageCache()
 		return "image cache pruned", nil
@@ -679,4 +846,47 @@ func targetLibraries(libSvc *library.Service, libraryID int64) ([]library.Librar
 		return []library.Library{*l}, nil
 	}
 	return libSvc.ListLibraries()
+}
+
+// sampleMetrics records one RSS/heap sample per minute into
+// metrics_samples (batch 5 console memory curve), retaining 7 days.
+func sampleMetrics(ctx context.Context, holder *store.Holder, log *slog.Logger) {
+	record := func() {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		heapMB := float64(ms.HeapAlloc) / (1 << 20)
+		rssMB := heapMB
+		if data, err := os.ReadFile("/proc/self/status"); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.HasPrefix(line, "VmRSS:") {
+					fields := strings.Fields(line)
+					if len(fields) >= 2 {
+						if kb, err := strconv.ParseFloat(fields[1], 64); err == nil {
+							rssMB = kb / 1024
+						}
+					}
+				}
+			}
+		}
+		db := holder.Get().DB
+		now := time.Now().Unix()
+		if _, err := db.Exec(`INSERT INTO metrics_samples (ts, rss_mb, heap_mb, goroutines)
+			VALUES (?, ?, ?, ?) ON CONFLICT (ts) DO NOTHING`,
+			now, rssMB, heapMB, runtime.NumGoroutine()); err != nil {
+			log.Debug("metrics sample failed", "err", err)
+			return
+		}
+		db.Exec(`DELETE FROM metrics_samples WHERE ts < ?`, now-7*24*3600)
+	}
+	record()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			record()
+		}
+	}
 }

@@ -532,15 +532,21 @@ func (s *Service) LoginWithDevice(username, password, ip, userAgent, deviceID st
 		strings.TrimSpace(username))
 	err := scanUserRow(hashRow{row, &hash}, &u)
 	if err == sql.ErrNoRows {
-		s.recordFailure(ip, username)
+		s.recordFailure(ip, username, userAgent, deviceID, "user_not_found")
 		return "", nil, ErrBadCredentials
 	}
 	if err != nil {
 		return "", nil, err
 	}
 	s.loadEnabledFolders(&u)
-	if u.Disabled || !VerifyPassword(password, hash) {
-		s.recordFailure(ip, username)
+	// The reason is for the admin login-failure list only; the
+	// caller still gets the same ErrBadCredentials either way.
+	if u.Disabled {
+		s.recordFailure(ip, username, userAgent, deviceID, "disabled")
+		return "", nil, ErrBadCredentials
+	}
+	if !VerifyPassword(password, hash) {
+		s.recordFailure(ip, username, userAgent, deviceID, "bad_password")
 		return "", nil, ErrBadCredentials
 	}
 	u.LastLoginAt = time.Now().Unix()
@@ -549,9 +555,24 @@ func (s *Service) LoginWithDevice(username, password, ip, userAgent, deviceID st
 	return token, &u, err
 }
 
-func (s *Service) recordFailure(ip, username string) {
-	s.st().DB.Exec(`INSERT INTO login_failures(ip, username, failed_at) VALUES (?, ?, ?)`,
-		ip, username, time.Now().Unix())
+// maxLoginFailureClientRunes caps the stored client (User-Agent)
+// string; truncation is by rune so multi-byte agents stay valid
+// UTF-8 for PostgreSQL.
+const maxLoginFailureClientRunes = 256
+
+func truncateClient(client string) string {
+	if r := []rune(client); len(r) > maxLoginFailureClientRunes {
+		return string(r[:maxLoginFailureClientRunes])
+	}
+	return client
+}
+
+// recordFailure logs one failed login. reason is one of
+// user_not_found / bad_password / disabled; client is the raw
+// User-Agent (truncated here), device the Emby DeviceId.
+func (s *Service) recordFailure(ip, username, client, device, reason string) {
+	s.st().DB.Exec(`INSERT INTO login_failures(ip, username, failed_at, client, device, reason) VALUES (?, ?, ?, ?, ?, ?)`,
+		ip, username, time.Now().Unix(), truncateClient(client), device, reason)
 }
 
 // LoginFailure is one failed-login record.
@@ -559,6 +580,9 @@ type LoginFailure struct {
 	IP       string `json:"ip"`
 	Username string `json:"username"`
 	FailedAt int64  `json:"failed_at"`
+	Client   string `json:"client"`
+	Device   string `json:"device"`
+	Reason   string `json:"reason"`
 }
 
 // ListLoginFailures returns recent failed logins, newest first.
@@ -566,7 +590,9 @@ func (s *Service) ListLoginFailures(limit int) ([]LoginFailure, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.st().DB.Query(`SELECT ip, username, failed_at FROM login_failures ORDER BY failed_at DESC LIMIT ?`, limit)
+	rows, err := s.st().DB.Query(`SELECT ip, username, failed_at,
+		COALESCE(client, ''), COALESCE(device, ''), COALESCE(reason, '')
+		FROM login_failures ORDER BY failed_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -574,7 +600,7 @@ func (s *Service) ListLoginFailures(limit int) ([]LoginFailure, error) {
 	out := []LoginFailure{}
 	for rows.Next() {
 		var f LoginFailure
-		if err := rows.Scan(&f.IP, &f.Username, &f.FailedAt); err != nil {
+		if err := rows.Scan(&f.IP, &f.Username, &f.FailedAt, &f.Client, &f.Device, &f.Reason); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -601,7 +627,7 @@ func (s *Service) createSession(userID int64, ip, userAgent, deviceID string) (s
 		if err == nil {
 			if token, derr := s.decryptToken(tokenEnc); derr == nil && hashToken(token) == tokenHash {
 				s.st().DB.Exec(`UPDATE sessions SET expires_at = ?, last_seen_at = ?, user_agent = ?, ip = ? WHERE token_hash = ?`,
-					now.Add(s.sessionTTL).Unix(), now.Unix(), userAgent, ip, tokenHash)
+					now.Add(s.effectiveTTL()).Unix(), now.Unix(), userAgent, ip, tokenHash)
 				s.noteLastSeenWritten("session:" + tokenHash)
 				return token, nil
 			}
@@ -613,11 +639,12 @@ func (s *Service) createSession(userID int64, ip, userAgent, deviceID string) (s
 	}
 	_, err = s.st().DB.Exec(`INSERT INTO sessions(token_hash, user_id, created_at, expires_at, last_seen_at, user_agent, ip, device_id, token_enc)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hashToken(token), userID, now.Unix(), now.Add(s.sessionTTL).Unix(), now.Unix(), userAgent, ip, deviceID, s.encryptToken(token))
+		hashToken(token), userID, now.Unix(), now.Add(s.effectiveTTL()).Unix(), now.Unix(), userAgent, ip, deviceID, s.encryptToken(token))
 	if err != nil {
 		return "", err
 	}
 	s.noteLastSeenWritten("session:" + hashToken(token))
+	s.enforceSessionCap(userID)
 	return token, nil
 }
 
@@ -696,6 +723,8 @@ type APIKey struct {
 	Scope      string `json:"scope"` // admin | readonly
 	CreatedAt  int64  `json:"created_at"`
 	LastUsedAt int64  `json:"last_used_at"`
+	CreatedBy  int64  `json:"created_by"`
+	Creator    string `json:"creator,omitempty"`
 }
 
 // API key scopes.
@@ -727,12 +756,12 @@ func (s *Service) CreateAPIKey(name string, createdBy int64, scope string) (stri
 	if err != nil {
 		return "", nil, err
 	}
-	return full, &APIKey{ID: id, Name: name, Prefix: prefix, Scope: scope, CreatedAt: now}, nil
+	return full, &APIKey{ID: id, Name: name, Prefix: prefix, Scope: scope, CreatedAt: now, CreatedBy: createdBy}, nil
 }
 
 // ListAPIKeys returns all API keys without secrets.
 func (s *Service) ListAPIKeys() ([]APIKey, error) {
-	rows, err := s.st().DB.Query(`SELECT id, name, key_prefix, scope, created_at, last_used_at FROM api_keys ORDER BY id`)
+	rows, err := s.st().DB.Query(`SELECT k.id, k.name, k.key_prefix, k.scope, k.created_at, k.last_used_at, COALESCE(k.created_by,0), COALESCE(u.name,'') FROM api_keys k LEFT JOIN users u ON u.id = k.created_by ORDER BY k.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -740,7 +769,7 @@ func (s *Service) ListAPIKeys() ([]APIKey, error) {
 	out := []APIKey{}
 	for rows.Next() {
 		var k APIKey
-		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.Scope, &k.CreatedAt, &k.LastUsedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.Scope, &k.CreatedAt, &k.LastUsedAt, &k.CreatedBy, &k.Creator); err != nil {
 			return nil, err
 		}
 		out = append(out, k)

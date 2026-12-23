@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +107,7 @@ func TestPolicyRoundTrip8Cases(t *testing.T) {
 			"EnableVideoPlaybackTranscoding": true, "EnablePlaybackRemuxing": true,
 			"EnableSyncTranscoding": true, "EnableMediaConversion": true,
 			"EnableCameraUpload": true, "EnableSharing": true,
+			"AllowSharingPersonalItems": true, "IsHiddenFromUnusedDevices": true,
 			"IsHiddenRemotely": true, "AuthenticationProviderId": "evil",
 		})
 		if err != nil {
@@ -115,9 +117,34 @@ func TestPolicyRoundTrip8Cases(t *testing.T) {
 		for _, k := range []string{"EnableAllChannels", "EnableLiveTvAccess",
 			"EnableAudioPlaybackTranscoding", "EnableVideoPlaybackTranscoding",
 			"EnablePlaybackRemuxing", "EnableSyncTranscoding", "EnableMediaConversion",
-			"EnableCameraUpload", "EnableSharing", "IsHiddenRemotely"} {
+			"EnableCameraUpload", "EnableSharing", "AllowSharingPersonalItems",
+			"IsHiddenFromUnusedDevices", "IsHiddenRemotely"} {
 			if p[k] != false {
 				t.Errorf("%s = %v, want false", k, p[k])
+			}
+		}
+		// Sharing dual-spelling: either key alone, or both in
+		// conflict, is accepted, stays false, and never lands in
+		// policy_extra.
+		for _, in := range []map[string]any{
+			{"EnableSharing": true},
+			{"AllowSharingPersonalItems": true},
+			{"EnableSharing": true, "AllowSharingPersonalItems": false},
+			{"EnableSharing": false, "AllowSharingPersonalItems": true},
+		} {
+			u, err := svc.ApplyPolicy(bob.ID, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := PolicyMap(u)
+			if p["EnableSharing"] != false || p["AllowSharingPersonalItems"] != false {
+				t.Errorf("sharing after %v = %v/%v, want false/false",
+					in, p["EnableSharing"], p["AllowSharingPersonalItems"])
+			}
+			for _, k := range []string{"EnableSharing", "AllowSharingPersonalItems", "IsHiddenFromUnusedDevices"} {
+				if _, ok := u.PolicyExtra[k]; ok {
+					t.Errorf("%s leaked into policy_extra", k)
+				}
 			}
 		}
 		if p["AuthenticationProviderId"] != "" {
@@ -171,8 +198,16 @@ func TestPolicyRoundTrip8Cases(t *testing.T) {
 			}
 		}
 		p := PolicyMap(fresh)
-		if len(p) < 40 {
-			t.Errorf("policy has %d fields, want >= 40", len(p))
+		// 44 fields through batch 4, + IsHiddenFromUnusedDevices
+		// + AllowSharingPersonalItems (dual-emitted with
+		// EnableSharing) = 46.
+		if len(p) != 46 {
+			t.Errorf("policy has %d fields, want 46", len(p))
+		}
+		for _, k := range []string{"IsHiddenFromUnusedDevices", "EnableSharing", "AllowSharingPersonalItems"} {
+			if p[k] != false {
+				t.Errorf("%s = %v, want false", k, p[k])
+			}
 		}
 		for _, k := range []string{"EnabledFolders", "EnabledDevices", "EnabledChannels",
 			"ExcludedSubFolders", "AccessSchedules", "BlockUnratedItems", "BlockedTags",
@@ -255,8 +290,8 @@ func TestPolicyRoundTrip8Cases(t *testing.T) {
 	})
 
 	t.Run("8-readonly-counter-not-writable", func(t *testing.T) {
-		svc.recordFailure("1.2.3.4", "bob")
-		svc.recordFailure("1.2.3.4", "bob")
+		svc.recordFailure("1.2.3.4", "bob", "test-client", "dev-x", "bad_password")
+		svc.recordFailure("1.2.3.4", "bob", "test-client", "dev-x", "bad_password")
 		u, err := svc.GetUser(bob.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -302,4 +337,58 @@ func TestPolicyRoundTrip8Cases(t *testing.T) {
 			t.Errorf("fallback wrong: %#v", c)
 		}
 	})
+}
+
+// Batch 5: login failures carry client/device/reason, with the
+// reason distinguishing unknown user / bad password / disabled.
+func TestLoginFailureFields(t *testing.T) {
+	svc, bob := policyTestService(t)
+
+	longUA := strings.Repeat("客", 300)
+	if _, _, err := svc.LoginWithDevice("ghost", "whatever1", "9.9.9.9", longUA, "dev-1"); err == nil {
+		t.Fatal("unknown user login succeeded")
+	}
+	if _, _, err := svc.LoginWithDevice("bob", "wrongpass", "9.9.9.8", "Emby/4.8", "dev-2"); err == nil {
+		t.Fatal("bad password login succeeded")
+	}
+	tru := true
+	if _, err := svc.UpdateUser(bob.ID, UserUpdate{Disabled: &tru}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.LoginWithDevice("bob", "secret2", "9.9.9.7", "VidHub/2.0", "dev-3"); err == nil {
+		t.Fatal("disabled user login succeeded")
+	}
+
+	failures, err := svc.ListLoginFailures(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failures) != 3 {
+		t.Fatalf("failures = %d, want 3: %+v", len(failures), failures)
+	}
+	// Newest first.
+	want := []struct{ username, client, device, reason string }{
+		{"bob", "VidHub/2.0", "dev-3", "disabled"},
+		{"bob", "Emby/4.8", "dev-2", "bad_password"},
+		{"ghost", "", "dev-1", "user_not_found"},
+	}
+	for i, w := range want {
+		f := failures[i]
+		if f.Username != w.username || f.Device != w.device || f.Reason != w.reason {
+			t.Errorf("failures[%d] = %+v, want user=%s device=%s reason=%s",
+				i, f, w.username, w.device, w.reason)
+		}
+		if w.client != "" && f.Client != w.client {
+			t.Errorf("failures[%d].Client = %q, want %q", i, f.Client, w.client)
+		}
+	}
+	if n := len([]rune(failures[2].Client)); n != maxLoginFailureClientRunes {
+		t.Errorf("long client stored as %d runes, want truncated to %d", n, maxLoginFailureClientRunes)
+	}
+	b, _ := json.Marshal(failures[0])
+	for _, k := range []string{`"client"`, `"device"`, `"reason"`} {
+		if !strings.Contains(string(b), k) {
+			t.Errorf("login failure JSON %s missing %s", b, k)
+		}
+	}
 }
