@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -402,7 +401,8 @@ func (s *server) embyViews(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	visible, restricted := visibleFor(user)
-	items := []map[string]any{}
+	shown := []library.Library{}
+	coverIDs := []int64{}
 	for _, l := range libs {
 		if !canSeeLibrary(user, l.ID) {
 			continue
@@ -415,6 +415,15 @@ func (s *server) embyViews(w http.ResponseWriter, r *http.Request) {
 				l.CoverItemID = 0
 			}
 		}
+		shown = append(shown, l)
+		if l.CoverItemID > 0 {
+			coverIDs = append(coverIDs, l.CoverItemID)
+		}
+	}
+	// Cover artwork tags for all libraries in one query (batch 4a).
+	coverTags := s.deps.Library.ImageTagsBatch(coverIDs)
+	items := []map[string]any{}
+	for _, l := range shown {
 		item := map[string]any{
 			"Id":                 "lib-" + strconv.FormatInt(l.ID, 10),
 			"Name":               l.Name,
@@ -430,7 +439,7 @@ func (s *server) embyViews(w http.ResponseWriter, r *http.Request) {
 			"UserData":           map[string]any{"PlaybackPositionTicks": int64(0), "Played": false, "IsFavorite": false, "PlayCount": 0},
 		}
 		if l.CoverItemID > 0 {
-			tags := s.deps.Library.ImageTags(l.CoverItemID)
+			tags := coverTags[l.CoverItemID]
 			imgTags := map[string]string{}
 			if t := tags["Primary"]; t != "" {
 				imgTags["Primary"] = t
@@ -635,32 +644,11 @@ func (s *server) embyNextUp(w http.ResponseWriter, r *http.Request) {
 		if user != nil {
 			userID = user.ID
 		}
-		if detail, err := s.deps.Library.GetItem(seriesID, userID); err == nil && s.canSeeItem(user, seriesID) {
-			seasons := append([]library.Item{}, detail.Children...)
-			sort.SliceStable(seasons, func(i, j int) bool {
-				return seasons[i].SeasonNumber != 0 && seasons[j].SeasonNumber == 0
-			})
-		outer:
-			for _, season := range seasons {
-				sd, err := s.deps.Library.GetItem(season.ID, userID)
-				if err != nil {
-					continue
-				}
-				for _, ep := range sd.Children {
-					var ud *library.UserData
-					if ed, err := s.deps.Library.GetItem(ep.ID, userID); err == nil {
-						ud = ed.UserData
-					}
-					if ud != nil && ud.Played {
-						continue
-					}
-					hasPrimary := false
-					if _, err := s.deps.Library.ImagePath(ep.ID, "Primary"); err == nil {
-						hasPrimary = true
-					}
-					items = append(items, embyItemDTO(ep, hasPrimary, ud))
-					break outer
-				}
+		// One query for the first unwatched episode (batch 4a; this
+		// used to GetItem every season and episode until a hit).
+		if s.canSeeItem(user, seriesID) {
+			if ep, ud, hasPrimary, err := s.deps.Library.FirstUnwatchedEpisode(seriesID, userID); err == nil {
+				items = append(items, embyItemDTO(*ep, hasPrimary, ud))
 			}
 		}
 	}

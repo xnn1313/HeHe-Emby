@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"hehe-emby/internal/library"
 	"hehe-emby/internal/store"
@@ -30,6 +33,13 @@ type Service struct {
 	lib         *library.Service
 	metadataDir string
 	log         *slog.Logger
+	now         func() time.Time // injectable clock (backoff tests)
+
+	statsMu sync.Mutex
+	queued  int
+	running int
+	done    int // cumulative since process start
+	failed  int // cumulative since process start
 }
 
 // NewService builds the scrape service. Downloaded images go under
@@ -38,7 +48,7 @@ func NewService(h *store.Holder, lib *library.Service, metadataDir string, log *
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{holder: h, lib: lib, metadataDir: metadataDir, log: log.With("module", "scrape")}
+	return &Service{holder: h, lib: lib, metadataDir: metadataDir, log: log.With("module", "scrape"), now: time.Now}
 }
 
 // Configured reports whether a TMDB API key is set.
@@ -78,10 +88,42 @@ type Result struct {
 	Matched bool   `json:"matched"`
 	Name    string `json:"name,omitempty"`
 	TmdbID  string `json:"tmdb_id,omitempty"`
+	// NeedsReview: a search candidate existed but scored below the
+	// confidence threshold, so nothing was applied; the candidate is
+	// recorded on the item for manual identification.
+	NeedsReview     bool    `json:"needs_review,omitempty"`
+	Score           float64 `json:"score,omitempty"`
+	CandidateTmdbID string  `json:"candidate_tmdb_id,omitempty"`
+	CandidateName   string  `json:"candidate_name,omitempty"`
+	NextRetryAt     int64   `json:"next_retry_at,omitempty"`
+	// EpisodesBackfilled counts episodes that received metadata in an
+	// already-matched series without a full series rescrape.
+	EpisodesBackfilled int `json:"episodes_backfilled,omitempty"`
+}
+
+// recordMiss persists the backoff schedule (and review candidate, when
+// given) after an unmatched/failed attempt and returns the next retry
+// time. detail carries the attempt count from before this attempt.
+func (s *Service) recordMiss(detail *library.ItemDetail, candidate *SearchResult, score float64) int64 {
+	attempts := detail.ScrapeAttempts + 1
+	next := s.now().Add(backoffDelay(attempts)).Unix()
+	candID, candName := "", ""
+	if candidate != nil {
+		candID = strconv.Itoa(candidate.ID)
+		candName = candidate.DisplayTitle()
+	}
+	if err := s.lib.RecordScrapeMiss(detail.ID, candID, candName, score, next); err != nil {
+		s.log.Warn("record scrape miss failed", "item", detail.ID, "err", err)
+	}
+	return next
 }
 
 // ScrapeItem scrapes one item (movie/series; season/episode go through the
-// parent series). Already-scraped items are skipped unless force is set.
+// parent series). Already-scraped items are skipped unless force is set,
+// except that a matched series with new unscraped episodes gets an
+// episode-metadata backfill. A direct call is a manual rescrape: it
+// always runs, ignoring the unmatched backoff schedule (scheduled and
+// library runs filter by next_retry_at before queueing).
 func (s *Service) ScrapeItem(itemID int64, force bool) (*Result, error) {
 	if !s.Configured() {
 		return nil, fmt.Errorf("TMDB API key not configured (set it in admin settings)")
@@ -93,22 +135,39 @@ func (s *Service) ScrapeItem(itemID int64, force bool) (*Result, error) {
 	if detail.Locked {
 		return nil, fmt.Errorf("item is locked; unlock it before scraping")
 	}
-	if detail.ScrapedAt > 0 && !force {
-		return &Result{Matched: detail.TmdbID != "", Name: detail.Name, TmdbID: detail.TmdbID}, nil
-	}
 	c := s.clientFor(detail.LibraryID)
+	var res *Result
 	switch detail.Type {
 	case "movie":
-		return s.scrapeMovie(c, detail, force, 0)
+		if detail.ScrapedAt > 0 && !force {
+			return &Result{Matched: detail.TmdbID != "", Name: detail.Name, TmdbID: detail.TmdbID}, nil
+		}
+		res, err = s.scrapeMovie(c, detail, force, 0)
 	case "series":
-		return s.scrapeSeries(c, detail, force, 0)
+		if detail.ScrapedAt > 0 && !force {
+			if detail.TmdbID != "" && s.lib.SeriesHasUnscrapedEpisodes(detail.ID) {
+				res, err = s.backfillEpisodes(c, detail)
+				break
+			}
+			return &Result{Matched: detail.TmdbID != "", Name: detail.Name, TmdbID: detail.TmdbID}, nil
+		}
+		res, err = s.scrapeSeries(c, detail, force, 0)
 	case "season", "episode":
 		if detail.SeriesID > 0 {
 			return s.ScrapeItem(detail.SeriesID, force)
 		}
 		return nil, fmt.Errorf("item %d has no series", itemID)
+	default:
+		return nil, fmt.Errorf("unsupported item type %q", detail.Type)
 	}
-	return nil, fmt.Errorf("unsupported item type %q", detail.Type)
+	if err != nil {
+		// Provider/apply failure: engage the same backoff schedule so
+		// scheduled runs do not hammer a permanently failing item.
+		// (Unmatched/low-confidence results record their own miss.)
+		s.recordMiss(detail, nil, 0)
+		return nil, err
+	}
+	return res, nil
 }
 
 // IdentifySearch searches TMDB candidates for manual identification.
@@ -159,18 +218,26 @@ func (s *Service) IdentifyApply(itemID int64, tmdbID int) (*Result, error) {
 	return nil, fmt.Errorf("unsupported item type %q", detail.Type)
 }
 
-func pickBest(results []SearchResult, year int) *SearchResult {
-	if len(results) == 0 {
-		return nil
+// searchMatch scores search results and returns the TMDB id to apply
+// when the best candidate reaches the confidence threshold. Otherwise it
+// records the miss (backoff + review candidate) and returns the
+// unmatched/needs-review Result to hand back; nothing is applied.
+func (s *Service) searchMatch(detail *library.ItemDetail, results []SearchResult) (int, *Result) {
+	best, score := bestCandidate(results, detail.Name, detail.Year, detail.Type)
+	if best == nil {
+		s.log.Info("no TMDB match", "item", detail.Name)
+		next := s.recordMiss(detail, nil, 0)
+		return 0, &Result{Matched: false, Name: detail.Name, NextRetryAt: next}
 	}
-	if year > 0 {
-		for i := range results {
-			if y := yearOf(results[i].Date()); y == year {
-				return &results[i]
-			}
-		}
+	if score < s.MatchThreshold() {
+		s.log.Info("low-confidence TMDB match not applied", "item", detail.Name,
+			"candidate", best.DisplayTitle(), "candidate_tmdb", best.ID, "score", score)
+		next := s.recordMiss(detail, best, score)
+		return 0, &Result{Matched: false, Name: detail.Name, NeedsReview: true,
+			Score: score, CandidateTmdbID: strconv.Itoa(best.ID),
+			CandidateName: best.DisplayTitle(), NextRetryAt: next}
 	}
-	return &results[0]
+	return best.ID, nil
 }
 
 func yearOf(date string) int {
@@ -191,12 +258,10 @@ func (s *Service) scrapeMovie(c *Client, detail *library.ItemDetail, force bool,
 		if err != nil {
 			return nil, err
 		}
-		best := pickBest(results, detail.Year)
-		if best == nil {
-			s.log.Info("no TMDB match", "item", detail.Name)
-			return &Result{Matched: false, Name: detail.Name}, nil
+		var miss *Result
+		if tmdbID, miss = s.searchMatch(detail, results); miss != nil {
+			return miss, nil
 		}
-		tmdbID = best.ID
 	}
 	md, err := c.MovieDetails(tmdbID)
 	if err != nil {
@@ -237,12 +302,10 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 		if err != nil {
 			return nil, err
 		}
-		best := pickBest(results, detail.Year)
-		if best == nil {
-			s.log.Info("no TMDB match", "item", detail.Name)
-			return &Result{Matched: false, Name: detail.Name}, nil
+		var miss *Result
+		if tmdbID, miss = s.searchMatch(detail, results); miss != nil {
+			return miss, nil
 		}
-		tmdbID = best.ID
 	}
 	td, err := c.TVDetails(tmdbID)
 	if err != nil {
@@ -280,28 +343,91 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 			imgs := s.images(c, season.ID, sd.PosterPath, "")
 			s.lib.ApplyScrape(season.ID, library.ScrapeData{Images: imgs, Force: force})
 		}
+		s.applySeasonEpisodes(c, detail, season, sd, false, force)
+	}
+	s.log.Info("scraped series", "item", detail.ID, "name", td.Name, "tmdb", td.ID)
+	return &Result{Matched: true, Name: td.Name, TmdbID: data.TmdbID}, nil
+}
+
+// applySeasonEpisodes writes episode title/overview/air date/still from
+// one season response. With onlyUnscraped, episodes that already have
+// metadata are left untouched. Returns how many episodes were updated
+// and how many considered episodes had no TMDB counterpart.
+func (s *Service) applySeasonEpisodes(c *Client, series *library.ItemDetail, season library.Item, sd *SeasonDetails, onlyUnscraped, force bool) (updated, missing int) {
+	seasonDetail, err := s.lib.GetItem(season.ID, 0)
+	if err != nil {
+		return 0, 0
+	}
+	byNum := map[int]Episode{}
+	for _, ep := range sd.Episodes {
+		byNum[ep.EpisodeNumber] = ep
+	}
+	for _, epItem := range seasonDetail.Children {
+		if onlyUnscraped && epItem.ScrapedAt > 0 {
+			continue
+		}
+		ep, ok := byNum[epItem.EpisodeNumber]
+		if !ok {
+			missing++
+			continue
+		}
+		s.lib.UpdateEpisodeMeta(epItem.ID, ep.Name, ep.Overview, ep.AirDate)
+		if still := s.episodeStill(c, epItem, ep); still != "" {
+			s.lib.ApplyScrape(epItem.ID, library.ScrapeData{
+				Images: map[string]string{"Primary": still}, Force: force,
+			})
+		}
+		s.writeBackItem(epItem.ID, series.LibraryID)
+		updated++
+	}
+	return updated, missing
+}
+
+// backfillEpisodes scrapes metadata for new episodes of an
+// already-matched series: only seasons containing unscraped episodes
+// are fetched, and the series itself (title/people/images) is not
+// rescraped. Episodes with no TMDB counterpart yet engage the backoff
+// schedule on the series so scheduled runs do not refetch every time.
+func (s *Service) backfillEpisodes(c *Client, detail *library.ItemDetail) (*Result, error) {
+	tmdbID, _ := strconv.Atoi(detail.TmdbID)
+	if tmdbID == 0 {
+		return &Result{Matched: false, Name: detail.Name}, nil
+	}
+	updated, missing := 0, 0
+	for _, season := range detail.Children {
 		seasonDetail, err := s.lib.GetItem(season.ID, 0)
 		if err != nil {
 			continue
 		}
-		byNum := map[int]Episode{}
-		for _, ep := range sd.Episodes {
-			byNum[ep.EpisodeNumber] = ep
-		}
-		for _, epItem := range seasonDetail.Children {
-			if ep, ok := byNum[epItem.EpisodeNumber]; ok {
-				s.lib.UpdateEpisodeMeta(epItem.ID, ep.Name, ep.Overview, ep.AirDate)
-				if still := s.episodeStill(c, epItem, ep); still != "" {
-					s.lib.ApplyScrape(epItem.ID, library.ScrapeData{
-						Images: map[string]string{"Primary": still}, Force: force,
-					})
-				}
-				s.writeBackItem(epItem.ID, detail.LibraryID)
+		pending := false
+		for _, ep := range seasonDetail.Children {
+			if ep.ScrapedAt == 0 {
+				pending = true
+				break
 			}
 		}
+		if !pending {
+			continue
+		}
+		sd, err := c.SeasonDetails(tmdbID, season.SeasonNumber)
+		if err != nil {
+			return nil, err // caller records backoff on the series
+		}
+		if season.ScrapedAt == 0 && sd.PosterPath != "" {
+			imgs := s.images(c, season.ID, sd.PosterPath, "")
+			s.lib.ApplyScrape(season.ID, library.ScrapeData{Images: imgs})
+		}
+		u, m := s.applySeasonEpisodes(c, detail, season, sd, true, false)
+		updated += u
+		missing += m
 	}
-	s.log.Info("scraped series", "item", detail.ID, "name", td.Name, "tmdb", td.ID)
-	return &Result{Matched: true, Name: td.Name, TmdbID: data.TmdbID}, nil
+	if missing > 0 {
+		s.recordMiss(detail, nil, 0)
+	} else {
+		s.lib.ClearScrapeBackoff(detail.ID)
+	}
+	s.log.Info("episode backfill", "series", detail.ID, "updated", updated, "missing", missing)
+	return &Result{Matched: true, Name: detail.Name, TmdbID: detail.TmdbID, EpisodesBackfilled: updated}, nil
 }
 
 // writeBack writes the NFO next to the media in normal mode (readonly
@@ -498,25 +624,93 @@ func (s *Service) ProbeFile(f library.ItemFile) bool {
 	return true
 }
 
-// ScrapeLibrary scrapes all pending items of a library, reporting progress.
+// QueueStatus is the scrape queue visibility snapshot: live pool counts
+// (queued/running, cumulative done/failed since process start) merged
+// with database counts (pending/waiting/needs-review/backfill/matched)
+// for one library, or all libraries when libraryID is 0.
+type QueueStatus struct {
+	Workers int `json:"workers"`
+	Queued  int `json:"queued"`
+	Running int `json:"running"`
+	Done    int `json:"done"`
+	Failed  int `json:"failed"`
+	library.ScrapeCounts
+}
+
+// Status returns the current queue snapshot.
+func (s *Service) Status(libraryID int64) (QueueStatus, error) {
+	counts, err := s.lib.ScrapeCounts(libraryID)
+	if err != nil {
+		return QueueStatus{}, err
+	}
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	return QueueStatus{
+		Workers: s.Workers(), Queued: s.queued, Running: s.running,
+		Done: s.done, Failed: s.failed, ScrapeCounts: counts,
+	}, nil
+}
+
+// ScrapeLibrary scrapes all due items of a library through a bounded
+// worker pool (setting scrape_workers, default 4), reporting progress.
+// Unmatched items inside their backoff window are not queued unless
+// force is set.
 func (s *Service) ScrapeLibrary(libraryID int64, force bool, progress func(done, total, matched, failed int)) (matched, failed int, err error) {
 	items, err := s.lib.ItemsNeedingScrape(libraryID, force)
 	if err != nil {
 		return 0, 0, err
 	}
-	for i, it := range items {
-		res, err := s.ScrapeItem(it.ID, force)
-		if err != nil {
-			failed++
-			s.log.Warn("scrape failed", "item", it.ID, "name", it.Name, "err", err)
-		} else if res != nil && res.Matched {
-			matched++
-		}
-		if progress != nil {
-			progress(i+1, len(items), matched, failed)
-		}
+	workers := min(s.Workers(), max(len(items), 1))
+	var doneN, matchedN, failedN atomic.Int64
+	var progressMu sync.Mutex
+	s.statsMu.Lock()
+	s.queued += len(items)
+	s.statsMu.Unlock()
+
+	jobs := make(chan library.Item)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for it := range jobs {
+				s.statsMu.Lock()
+				s.queued--
+				s.running++
+				s.statsMu.Unlock()
+
+				res, serr := s.ScrapeItem(it.ID, force)
+
+				s.statsMu.Lock()
+				s.running--
+				if serr != nil {
+					s.failed++
+				} else {
+					s.done++
+				}
+				s.statsMu.Unlock()
+
+				if serr != nil {
+					failedN.Add(1)
+					s.log.Warn("scrape failed", "item", it.ID, "name", it.Name, "err", serr)
+				} else if res != nil && res.Matched {
+					matchedN.Add(1)
+				}
+				d := doneN.Add(1)
+				if progress != nil {
+					progressMu.Lock()
+					progress(int(d), len(items), int(matchedN.Load()), int(failedN.Load()))
+					progressMu.Unlock()
+				}
+			}
+		}()
 	}
-	return matched, failed, nil
+	for _, it := range items {
+		jobs <- it
+	}
+	close(jobs)
+	wg.Wait()
+	return int(matchedN.Load()), int(failedN.Load()), nil
 }
 
 // ProbeLibrary probes all files of a library lacking mediainfo.

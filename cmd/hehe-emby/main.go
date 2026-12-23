@@ -40,7 +40,7 @@ import (
 	"hehe-emby/internal/web"
 )
 
-const version = "0.11.3"
+const version = "0.12.2"
 
 func main() {
 	if err := run(); err != nil {

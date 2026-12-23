@@ -92,16 +92,19 @@ func (c *Client) get(path string, params url.Values, out any) error {
 
 // SearchResult is one TMDB search hit (movie or TV).
 type SearchResult struct {
-	ID           int     `json:"id"`
-	Title        string  `json:"title"`
-	Name         string  `json:"name"`
-	ReleaseDate  string  `json:"release_date"`
-	FirstAirDate string  `json:"first_air_date"`
-	Overview     string  `json:"overview"`
-	PosterPath   string  `json:"poster_path"`
-	BackdropPath string  `json:"backdrop_path"`
-	VoteAverage  float64 `json:"vote_average"`
-	Popularity   float64 `json:"popularity"`
+	ID            int     `json:"id"`
+	Title         string  `json:"title"`
+	Name          string  `json:"name"`
+	OriginalTitle string  `json:"original_title"`
+	OriginalName  string  `json:"original_name"`
+	MediaType     string  `json:"media_type"`
+	ReleaseDate   string  `json:"release_date"`
+	FirstAirDate  string  `json:"first_air_date"`
+	Overview      string  `json:"overview"`
+	PosterPath    string  `json:"poster_path"`
+	BackdropPath  string  `json:"backdrop_path"`
+	VoteAverage   float64 `json:"vote_average"`
+	Popularity    float64 `json:"popularity"`
 }
 
 // DisplayTitle returns title (movie) or name (TV).
@@ -110,6 +113,14 @@ func (r SearchResult) DisplayTitle() string {
 		return r.Title
 	}
 	return r.Name
+}
+
+// OriginalTitleText returns original_title (movie) or original_name (TV).
+func (r SearchResult) OriginalTitleText() string {
+	if r.OriginalTitle != "" {
+		return r.OriginalTitle
+	}
+	return r.OriginalName
 }
 
 // Date returns release/first-air date.

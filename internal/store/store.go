@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -64,24 +65,93 @@ func (d Dialect) LikeOp() string {
 type DB struct {
 	*sql.DB
 	dialect Dialect
+	// queries counts statements issued through the wrapper methods
+	// below (direct db.DB.* calls bypass it). It exists so tests can
+	// assert bounded query counts on list paths (N+1 regression guard)
+	// and diagnostics can sample statement volume; one atomic add per
+	// statement is negligible next to the statement itself.
+	queries atomic.Int64
 }
 
 func (db *DB) Dialect() Dialect { return db.dialect }
 
+// QueryCount returns statements issued through the wrapper so far.
+func (db *DB) QueryCount() int64 { return db.queries.Load() }
+
+// ResetQueryCount zeroes the wrapper statement counter.
+func (db *DB) ResetQueryCount() { db.queries.Store(0) }
+
 func (db *DB) Exec(query string, args ...any) (sql.Result, error) {
+	db.queries.Add(1)
 	return db.DB.Exec(db.dialect.Rebind(query), args...)
 }
 
 func (db *DB) Query(query string, args ...any) (*sql.Rows, error) {
+	db.queries.Add(1)
 	return db.DB.Query(db.dialect.Rebind(query), args...)
 }
 
 func (db *DB) QueryRow(query string, args ...any) *sql.Row {
+	db.queries.Add(1)
 	return db.DB.QueryRow(db.dialect.Rebind(query), args...)
 }
 
+// Tx is a transaction with the same dialect-aware surface as DB, so
+// multi-statement units of work (a scan round) commit or roll back
+// atomically on both SQLite and PostgreSQL. On SQLite the DSN sets
+// _txlock=immediate, so Begin takes the write lock up front (queued by
+// busy_timeout) instead of failing on a deferred read-to-write upgrade.
+type Tx struct {
+	tx      *sql.Tx
+	dialect Dialect
+	parent  *DB
+}
+
+// Begin starts a transaction. Callers must Commit or Rollback.
+func (db *DB) Begin() (*Tx, error) {
+	tx, err := db.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	return &Tx{tx: tx, dialect: db.dialect, parent: db}, nil
+}
+
+func (t *Tx) Exec(query string, args ...any) (sql.Result, error) {
+	t.parent.queries.Add(1)
+	return t.tx.Exec(t.dialect.Rebind(query), args...)
+}
+
+func (t *Tx) Query(query string, args ...any) (*sql.Rows, error) {
+	t.parent.queries.Add(1)
+	return t.tx.Query(t.dialect.Rebind(query), args...)
+}
+
+func (t *Tx) QueryRow(query string, args ...any) *sql.Row {
+	t.parent.queries.Add(1)
+	return t.tx.QueryRow(t.dialect.Rebind(query), args...)
+}
+
+// Insert mirrors DB.Insert inside the transaction.
+func (t *Tx) Insert(query string, args ...any) (int64, error) {
+	t.parent.queries.Add(1)
+	if t.dialect.IsPostgres() {
+		var id int64
+		err := t.tx.QueryRow(t.dialect.Rebind(query)+" RETURNING id", args...).Scan(&id)
+		return id, err
+	}
+	res, err := t.tx.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (t *Tx) Commit() error   { return t.tx.Commit() }
+func (t *Tx) Rollback() error { return t.tx.Rollback() }
+
 // Insert runs an INSERT and returns the new row id (RETURNING on PostgreSQL).
 func (db *DB) Insert(query string, args ...any) (int64, error) {
+	db.queries.Add(1)
 	if db.dialect.IsPostgres() {
 		var id int64
 		err := db.DB.QueryRow(db.dialect.Rebind(query)+" RETURNING id", args...).Scan(&id)
@@ -106,14 +176,39 @@ func (s *Store) Dialect() Dialect { return s.dialect }
 func Open(path string) (*Store, error) { return OpenSQLite(path) }
 
 // OpenSQLite opens (creating if needed) the SQLite database and migrates it.
+//
+// Concurrency model (batch 4a): WAL journal mode lets readers run
+// concurrently with the single writer, so the pool allows several
+// connections instead of serializing every browse request behind a
+// scan's writes. Writer-vs-writer contention is absorbed by
+// busy_timeout (statements queue inside SQLite instead of failing
+// with "database is locked"); all app writes are single autocommit
+// statements, and the only explicit transaction (migrations, at
+// open) takes the write lock up front via _txlock=immediate, so the
+// deferred-upgrade SQLITE_BUSY_SNAPSHOT trap does not apply.
+// synchronous(NORMAL) is the standard WAL pairing: durable across
+// process crashes, only an OS crash/power loss can lose the last
+// committed transactions. A separate read-only pool was rejected:
+// every query in the app goes through this one handle, and splitting
+// read/write routing across all call sites is far riskier than the
+// bounded pool below. ":memory:" keeps a single connection, since
+// each connection would otherwise see its own empty database.
 func OpenSQLite(path string) (*Store, error) {
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)" +
+		"&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)" +
+		"&_pragma=cache_size(-2000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// SQLite: single writer; keep one open connection to avoid lock churn.
-	db.SetMaxOpenConns(1)
+	if path == ":memory:" {
+		db.SetMaxOpenConns(1)
+	} else {
+		// Bounded read concurrency under WAL (see above). 8 readers
+		// cover poster-wall/sync bursts; more only adds writer queue.
+		db.SetMaxOpenConns(8)
+		db.SetMaxIdleConns(4)
+	}
 	s := &Store{DB: &DB{DB: db, dialect: SQLite}, dialect: SQLite}
 	if err := s.migrate("migrations/sqlite"); err != nil {
 		db.Close()
@@ -207,7 +302,7 @@ func (s *Store) migrate(dir string) error {
 				return fmt.Errorf("apply %s: %w", name, err)
 			}
 		}
-		if _, err := tx.Exec(s.dialect.Rebind(`INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)`),
+		if _, err := tx.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)`,
 			version, name, time.Now().Unix()); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("record %s: %w", name, err)

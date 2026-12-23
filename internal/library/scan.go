@@ -1,6 +1,9 @@
 package library
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -8,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -30,6 +34,15 @@ func (s *Service) ScanLibraryPath(libraryID int64, dir string) (*Scan, error) {
 	return s.scan(libraryID, filepath.Clean(dir))
 }
 
+// executor is the statement surface shared by *store.DB and *store.Tx.
+// Scan writes run through a transaction so a round commits atomically.
+type executor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+	Insert(query string, args ...any) (int64, error)
+}
+
 func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 	lib, err := s.GetLibrary(libraryID)
 	if err != nil {
@@ -44,19 +57,20 @@ func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 	fail := func(err error) (*Scan, error) {
 		scan.Status = "failed"
 		scan.Message = err.Error()
+		scan.Added, scan.Updated, scan.Removed = 0, 0, 0
 		scan.FinishedAt = time.Now().Unix()
 		s.finishScan(scan)
 		return scan, err
 	}
 
-	// 1. Collect files on disk. Readonly libraries are never written to
-	// (this scanner never writes to media directories at all; artwork
-	// fallback lives under the config dir).
-	var found []foundFile
+	// 1. Collect files on disk (outside the transaction: a slow network
+	// walk must not hold the write lock). Readonly libraries are never
+	// written to; this scanner never writes to media directories at all.
 	// Delete protection (hard): if any root/scope is unreachable or any
-	// walk error occurs, additions still apply but NO deletions happen
-	// this round. A dropped network mount must never cascade-delete
-	// items and their user data (progress/favorites).
+	// walk error occurs (including a broken media symlink), additions
+	// still apply but NO deletions happen this round. A dropped network
+	// mount must never cascade-delete items and their user data.
+	var found []foundFile
 	var unreachable []string
 	var walkErrs []string
 	for _, root := range lib.Paths {
@@ -68,76 +82,79 @@ func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 			}
 			walkRoot = scopeDir
 		}
-		if info, err := os.Stat(walkRoot); err != nil || !info.IsDir() {
+		info, err := os.Stat(walkRoot)
+		if err != nil || !info.IsDir() {
 			unreachable = append(unreachable, walkRoot)
 			continue
 		}
-		err := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				walkErrs = append(walkErrs, path+": "+err.Error())
-				if d != nil && d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				if path != root && strings.HasPrefix(d.Name(), ".") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !IsVideoFile(path) {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil {
-				walkErrs = append(walkErrs, path+": "+err.Error())
-				return nil
-			}
-			rel, _ := filepath.Rel(root, path)
-			found = append(found, foundFile{path: path, size: info.Size(), mtime: info.ModTime().Unix(), root: root, rel: rel})
-			return nil
-		})
-		if err != nil {
-			return fail(fmt.Errorf("walk %s: %w", root, err))
-		}
+		w := &walker{root: root, visited: map[string]bool{dirKey(info, walkRoot): true}}
+		w.walk(walkRoot)
+		found = append(found, w.found...)
+		walkErrs = append(walkErrs, w.walkErrs...)
 	}
 
-	// 2. Existing files in DB for this library (scoped when dir-scan).
-	existing := map[string]ItemFile{}
-	rows, err := s.db().Query(`SELECT f.id, f.item_id, f.path, f.size, f.mtime, f.is_strm, f.strm_target, f.bitrate
-		FROM item_files f JOIN items i ON i.id = f.item_id WHERE i.library_id = ?`, libraryID)
+	// 2. Apply the round atomically: existing-file snapshot, item/file
+	// upserts, deletions and empty-container cleanup commit together or
+	// roll back together. A failure mid-round leaves no partial state.
+	tx, err := s.db().Begin()
 	if err != nil {
 		return fail(err)
 	}
+	if err := s.applyScan(tx, lib, scopeDir, found, unreachable, walkErrs, scan); err != nil {
+		tx.Rollback()
+		return fail(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	scan.FinishedAt = time.Now().Unix()
+	s.finishScan(scan)
+	return scan, nil
+}
+
+func (s *Service) applyScan(tx executor, lib *Library, scopeDir string, found []foundFile, unreachable, walkErrs []string, scan *Scan) error {
+	// Existing files in DB for this library (scoped when dir-scan).
+	existing := map[string]ItemFile{}
+	rows, err := tx.Query(`SELECT f.id, f.item_id, f.path, f.size, f.mtime, f.is_strm, f.strm_target, f.bitrate,
+		f.content_hash, CASE WHEN f.mediainfo_json <> '' THEN 1 ELSE 0 END
+		FROM item_files f JOIN items i ON i.id = f.item_id WHERE i.library_id = ?`, lib.ID)
+	if err != nil {
+		return err
+	}
 	for rows.Next() {
 		var f ItemFile
-		var isStrm int
-		if err := rows.Scan(&f.ID, &f.ItemID, &f.Path, &f.Size, &f.Mtime, &isStrm, &f.StrmTarget, &f.Bitrate); err == nil {
-			f.IsStrm = isStrm == 1
-			if scopeDir != "" && f.Path != scopeDir && !strings.HasPrefix(f.Path, scopeDir+string(filepath.Separator)) {
-				continue
-			}
-			existing[f.Path] = f
+		var isStrm, hasMediainfo int
+		if err := rows.Scan(&f.ID, &f.ItemID, &f.Path, &f.Size, &f.Mtime, &isStrm, &f.StrmTarget, &f.Bitrate,
+			&f.ContentHash, &hasMediainfo); err != nil {
+			rows.Close()
+			return err
 		}
+		f.IsStrm = isStrm == 1
+		f.HasMediainfo = hasMediainfo == 1
+		if scopeDir != "" && f.Path != scopeDir && !strings.HasPrefix(f.Path, scopeDir+string(filepath.Separator)) {
+			continue
+		}
+		existing[f.Path] = f
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
-	// 3. Group files into titles.
-	groups := groupFiles(lib, found)
-
-	// 4. Upsert items and files.
+	// Group files into titles and upsert items and files.
 	foundPaths := map[string]bool{}
-	for _, g := range groups {
-		if err := s.upsertGroup(lib, g, existing, scan); err != nil {
-			return fail(err)
+	for _, g := range groupFiles(lib, found) {
+		if err := s.upsertGroup(tx, lib, g, existing, scan); err != nil {
+			return err
 		}
 		for _, f := range g.files {
 			foundPaths[f.path] = true
 		}
 	}
 
-	// 5. Removals with delete protection.
+	// Removals with delete protection (guards preserved from 0.9.0):
+	// unreachable root / any walk error blocks deletions outright; a
+	// missing fraction above the ratio (with >10 known files) blocks too.
 	var removed []ItemFile
 	for path, f := range existing {
 		if !foundPaths[path] {
@@ -165,16 +182,101 @@ func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
 			len(removed), len(existing), 100*float64(len(removed))/float64(len(existing)))
 	} else {
 		for _, f := range removed {
-			if _, err := s.db().Exec(`DELETE FROM item_files WHERE id = ?`, f.ID); err == nil {
-				scan.Removed++
+			if _, err := tx.Exec(`DELETE FROM item_files WHERE id = ?`, f.ID); err != nil {
+				return err
 			}
+			scan.Removed++
 		}
-		s.cleanupEmptyItems(libraryID)
+		if err := s.cleanupEmptyItems(tx, lib.ID); err != nil {
+			return err
+		}
 		scan.Status = "done"
 	}
-	scan.FinishedAt = time.Now().Unix()
-	s.finishScan(scan)
-	return scan, nil
+	// Empty season/series containers are always cleaned (they hold no
+	// files or user data); this also merges away duplicate seasons left
+	// by older scans once their episodes reparent to the merged season.
+	// It cannot delete anything delete-protection is guarding: a season
+	// or series whose episodes still exist is by definition not empty.
+	return s.cleanupEmptyContainers(tx, lib.ID)
+}
+
+// walker collects video files under one root, following symlinked
+// directories and files (115/网盘 soft-link layouts) with cycle
+// protection: each real directory (device+inode) is entered once, so a
+// symlink loop or a second link to an already-walked tree is skipped
+// rather than recursing forever or double-counting files. Real entries
+// are processed before symlinks at each level, so when both a real dir
+// and a link to it exist, items key on the real path deterministically.
+type walker struct {
+	root     string
+	visited  map[string]bool
+	found    []foundFile
+	walkErrs []string
+}
+
+func dirKey(info os.FileInfo, path string) string {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%v:%v", st.Dev, st.Ino)
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
+}
+
+func (w *walker) walk(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		w.walkErrs = append(w.walkErrs, dir+": "+err.Error())
+		return
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		iLink := entries[i].Type()&fs.ModeSymlink != 0
+		jLink := entries[j].Type()&fs.ModeSymlink != 0
+		return !iLink && jLink
+	})
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		info, err := os.Stat(path) // follows symlinks
+		if err != nil {
+			// Broken symlink: if it could be media (video name or an
+			// extensionless would-be directory), it is a walk error and
+			// delete protection blocks removals this round — the target
+			// mount may simply be down. A dangling poster/nfo link is
+			// not media and must not block deletions forever.
+			if e.Type()&fs.ModeSymlink != 0 && !IsVideoFile(path) && filepath.Ext(path) != "" {
+				continue
+			}
+			w.walkErrs = append(w.walkErrs, path+": "+err.Error())
+			continue
+		}
+		if info.IsDir() {
+			if strings.HasPrefix(e.Name(), ".") {
+				continue // hidden dir
+			}
+			if extraDirNames[strings.ToLower(strings.TrimSpace(e.Name()))] {
+				continue // extras/trailers/... never become main items
+			}
+			key := dirKey(info, path)
+			if w.visited[key] {
+				continue // cycle or duplicate link to a walked tree
+			}
+			w.visited[key] = true
+			w.walk(path)
+			continue
+		}
+		if !IsVideoFile(path) {
+			continue
+		}
+		rel, err := filepath.Rel(w.root, path)
+		if err != nil {
+			continue
+		}
+		if IsExtraFile(rel) {
+			continue
+		}
+		w.found = append(w.found, foundFile{path: path, size: info.Size(), mtime: info.ModTime().Unix(), root: w.root, rel: rel})
+	}
 }
 
 func (s *Service) finishScan(scan *Scan) {
@@ -182,14 +284,23 @@ func (s *Service) finishScan(scan *Scan) {
 		scan.FinishedAt, scan.Status, scan.Added, scan.Updated, scan.Removed, scan.Message, scan.ID)
 }
 
-func (s *Service) cleanupEmptyItems(libraryID int64) {
+func (s *Service) cleanupEmptyItems(exec executor, libraryID int64) error {
 	// Movies/episodes with no files, then empty seasons, then empty series.
-	s.db().Exec(`DELETE FROM items WHERE library_id = ? AND type IN ('movie','episode')
-		AND id NOT IN (SELECT item_id FROM item_files)`, libraryID)
-	s.db().Exec(`DELETE FROM items WHERE library_id = ? AND type = 'season'
-		AND id NOT IN (SELECT parent_id FROM items WHERE parent_id IS NOT NULL)`, libraryID)
-	s.db().Exec(`DELETE FROM items WHERE library_id = ? AND type = 'series'
+	if _, err := exec.Exec(`DELETE FROM items WHERE library_id = ? AND type IN ('movie','episode')
+		AND id NOT IN (SELECT item_id FROM item_files)`, libraryID); err != nil {
+		return err
+	}
+	return s.cleanupEmptyContainers(exec, libraryID)
+}
+
+func (s *Service) cleanupEmptyContainers(exec executor, libraryID int64) error {
+	if _, err := exec.Exec(`DELETE FROM items WHERE library_id = ? AND type = 'season'
+		AND id NOT IN (SELECT parent_id FROM items WHERE parent_id IS NOT NULL)`, libraryID); err != nil {
+		return err
+	}
+	_, err := exec.Exec(`DELETE FROM items WHERE library_id = ? AND type = 'series'
 		AND id NOT IN (SELECT series_id FROM items WHERE series_id IS NOT NULL)`, libraryID)
+	return err
 }
 
 type fileGroup struct {
@@ -199,27 +310,22 @@ type fileGroup struct {
 	files []foundFile
 }
 
+// groupFiles assigns each found file to a movie or series group.
+//
+// Mixed libraries classify per file, not per top-level directory (the
+// old rule — any SxxEyy anywhere under a top dir makes the whole dir a
+// series — swallowed standalone movies sharing a folder with a show,
+// and merged sibling shows into one). A file is an episode when its
+// name carries S/E numbering, it sits in (or under) a season directory,
+// or an ancestor directory declares itself a show via tvshow.nfo; the
+// show directory is the season dir's parent, the tvshow.nfo dir, or
+// the episode file's own directory. Everything else is a movie grouped
+// by its directory (loose files stand alone), so a movie next to a
+// show's seasons stays a movie and an episode next to movies stays an
+// episode. Unnumbered files inside a season dir are episodes; an
+// unnumbered file directly in a show dir without tvshow.nfo is treated
+// as a standalone movie (with tvshow.nfo it is an episode).
 func groupFiles(lib *Library, found []foundFile) []fileGroup {
-	// First pass for mixed: decide per top-level dir whether it is a series.
-	seriesTop := map[string]bool{}
-	if lib.Type == "mixed" {
-		for _, f := range found {
-			parts := strings.Split(f.rel, string(filepath.Separator))
-			if len(parts) < 2 {
-				continue
-			}
-			top := filepath.Join(f.root, parts[0])
-			if season, _ := ParseSeasonEpisode(filepath.Base(f.path)); season >= 0 {
-				seriesTop[top] = true
-			}
-			for _, p := range parts[1 : len(parts)-1] {
-				if ParseSeasonDir(p) >= 0 {
-					seriesTop[top] = true
-				}
-			}
-		}
-	}
-
 	groups := map[string]*fileGroup{}
 	var order []string
 	add := func(kind, key, root string, f foundFile) {
@@ -232,6 +338,24 @@ func groupFiles(lib *Library, found []foundFile) []fileGroup {
 		}
 		g.files = append(g.files, f)
 	}
+	addMovie := func(f foundFile) {
+		if dir := filepath.Dir(f.path); dir == f.root {
+			add("movie", f.path, f.root, f)
+		} else {
+			add("movie", dir, f.root, f)
+		}
+	}
+
+	// tvshow.nfo presence per directory, cached (mixed classification).
+	nfoShow := map[string]bool{}
+	hasShowNFO := func(dir string) bool {
+		if v, ok := nfoShow[dir]; ok {
+			return v
+		}
+		v := fileExists(filepath.Join(dir, "tvshow.nfo"))
+		nfoShow[dir] = v
+		return v
+	}
 
 	for _, f := range found {
 		parts := strings.Split(f.rel, string(filepath.Separator))
@@ -243,11 +367,7 @@ func groupFiles(lib *Library, found []foundFile) []fileGroup {
 		}
 		switch lib.Type {
 		case "movie":
-			if dir == f.root {
-				add("movie", f.path, f.root, f)
-			} else {
-				add("movie", dir, f.root, f)
-			}
+			addMovie(f)
 		case "series":
 			if len(parts) >= 2 {
 				add("series", filepath.Join(f.root, parts[0]), f.root, f)
@@ -257,17 +377,45 @@ func groupFiles(lib *Library, found []foundFile) []fileGroup {
 				add("series", filepath.Join(f.root, title), f.root, f)
 			}
 		default: // mixed
-			if len(parts) >= 2 {
-				top := filepath.Join(f.root, parts[0])
-				if seriesTop[top] {
-					add("series", top, f.root, f)
-				} else if dir == f.root {
-					add("movie", f.path, f.root, f)
+			season, episode := ParseSeasonEpisode(filepath.Base(f.path))
+			episodeLike := season >= 0 || episode >= 0
+			if len(parts) == 1 {
+				if episodeLike {
+					title, _ := CleanTitle(filepath.Base(f.path))
+					add("series", filepath.Join(f.root, title), f.root, f)
 				} else {
-					add("movie", dir, f.root, f)
+					addMovie(f)
 				}
+				continue
+			}
+			// Season directory in the ancestor chain (nearest wins):
+			// its parent is the show directory.
+			showDir := ""
+			for d := dir; d != f.root && strings.HasPrefix(d, f.root); d = filepath.Dir(d) {
+				if ParseSeasonDir(filepath.Base(d)) >= 0 {
+					showDir = filepath.Dir(d)
+					break
+				}
+			}
+			if showDir == "" {
+				// tvshow.nfo on an ancestor declares a show; a Movies/
+				// subfolder inside it still holds standalone movies.
+				for d := dir; d != f.root && strings.HasPrefix(d, f.root); d = filepath.Dir(d) {
+					if hasShowNFO(d) {
+						if !hasMovieSubdir(f.root, d, dir) {
+							showDir = d
+						}
+						break
+					}
+				}
+			}
+			if showDir == "" && episodeLike {
+				showDir = dir
+			}
+			if showDir != "" {
+				add("series", showDir, f.root, f)
 			} else {
-				add("movie", f.path, f.root, f)
+				addMovie(f)
 			}
 		}
 	}
@@ -291,6 +439,22 @@ func groupFiles(lib *Library, found []foundFile) []fileGroup {
 	return out
 }
 
+// hasMovieSubdir reports whether dir is inside a Movies/-style subfolder
+// of showDir (standalone movies kept inside a show folder).
+func hasMovieSubdir(root, showDir, dir string) bool {
+	rel, err := filepath.Rel(showDir, dir)
+	if err != nil || rel == "." {
+		return false
+	}
+	for _, p := range strings.Split(rel, string(filepath.Separator)) {
+		switch strings.ToLower(p) {
+		case "movies", "movie", "films", "film", "电影":
+			return true
+		}
+	}
+	return false
+}
+
 // bdmvTitleDir returns the title directory when f is inside a Blu-ray
 // BDMV/STREAM folder, else "".
 func bdmvTitleDir(f foundFile) string {
@@ -306,14 +470,18 @@ func bdmvTitleDir(f foundFile) string {
 	return ""
 }
 
-func (s *Service) upsertGroup(lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
+func (s *Service) upsertGroup(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
 	if g.kind == "series" {
-		return s.upsertSeries(lib, g, existing, scan)
+		return s.upsertSeries(exec, lib, g, existing, scan)
 	}
-	return s.upsertMovie(lib, g, existing, scan)
+	return s.upsertMovie(exec, lib, g, existing, scan)
 }
 
-func (s *Service) upsertMovie(lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
+var genericFileTitles = map[string]bool{
+	"movie": true, "video": true, "index": true, "film": true, "main": true,
+}
+
+func (s *Service) upsertMovie(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
 	first := g.files[0]
 	isLoose := g.key == first.path
 	dir := filepath.Dir(first.path)
@@ -328,6 +496,18 @@ func (s *Service) upsertMovie(lib *Library, g fileGroup, existing map[string]Ite
 		nfoDir = g.key
 	}
 	title, year := CleanTitle(nameSrc)
+	if !isLoose && nameSrc != "STREAM" {
+		// A standalone movie inside a container folder (franchise /
+		// collection / Movies subfolder) takes its title from the file
+		// name; a proper movie folder matches its file's title anyway.
+		// A dated folder with an undated generic file keeps the folder
+		// title ("My Movie (2020)/movie.mkv").
+		if fileTitle, fileYear := CleanTitle(filepath.Base(first.path)); fileTitle != "" &&
+			!strings.EqualFold(fileTitle, title) && !(year > 0 && fileYear == 0) &&
+			!(fileYear == 0 && genericFileTitles[strings.ToLower(fileTitle)]) {
+			title, year = fileTitle, fileYear
+		}
+	}
 
 	// NFO: <dir>/movie.nfo or <basename>.nfo
 	nfo := ParseNFO(filepath.Join(nfoDir, "movie.nfo"))
@@ -340,21 +520,27 @@ func (s *Service) upsertMovie(lib *Library, g fileGroup, existing map[string]Ite
 	applyNFO(it, nfo)
 	it.SortName = SortName(it.Name)
 
-	itemID, err := s.upsertItem(it)
+	itemID, err := s.upsertItem(exec, it)
 	if err != nil {
 		return err
 	}
 	if nfo != nil {
-		s.replacePeopleTags(itemID, nfo)
+		if err := s.replacePeopleTags(exec, itemID, nfo); err != nil {
+			return err
+		}
 	}
-	s.upsertImages(itemID, dir, first.path, false)
+	if err := s.upsertImages(exec, itemID, dir, first.path, false); err != nil {
+		return err
+	}
 	for _, f := range g.files {
-		s.upsertFile(itemID, f, existing, scan)
+		if err := s.upsertFile(exec, itemID, f, existing, scan); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
+func (s *Service) upsertSeries(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
 	showDir := g.key
 	title, year := CleanTitle(filepath.Base(showDir))
 	nfo := ParseNFO(filepath.Join(showDir, "tvshow.nfo"))
@@ -362,14 +548,18 @@ func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]It
 		SeasonNumber: -1, EpisodeNumber: -1}
 	applyNFO(show, nfo)
 	show.SortName = SortName(show.Name)
-	showID, err := s.upsertItem(show)
+	showID, err := s.upsertItem(exec, show)
 	if err != nil {
 		return err
 	}
 	if nfo != nil {
-		s.replacePeopleTags(showID, nfo)
+		if err := s.replacePeopleTags(exec, showID, nfo); err != nil {
+			return err
+		}
 	}
-	s.upsertImages(showID, showDir, "", false)
+	if err := s.upsertImages(exec, showID, showDir, "", false); err != nil {
+		return err
+	}
 
 	// Group episode files by (season, episode) for multi-version support.
 	// Files without an episode number each get their own sequential number
@@ -380,24 +570,48 @@ func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]It
 		f       foundFile
 		season  int
 		episode int
+		nfo     *NFO
 	}
 	var parsed []parsedFile
 	maxEp := map[int]int{}
 	for _, f := range g.files {
 		season, episode := ParseSeasonEpisode(filepath.Base(f.path))
 		if season < 0 {
-			season = ParseSeasonDir(filepath.Base(filepath.Dir(f.path)))
+			// Nearest season directory in the ancestor chain up to the
+			// show dir ("Season 1", "第1季", "S01" all merge by number).
+			for d := filepath.Dir(f.path); ; d = filepath.Dir(d) {
+				if n := ParseSeasonDir(filepath.Base(d)); n >= 0 {
+					season = n
+					break
+				}
+				if d == showDir || filepath.Dir(d) == d {
+					break
+				}
+			}
 		}
 		if season < 0 {
 			season = 1
 		}
+		// Episode NFO season/episode overrides apply before grouping, so
+		// an NFO-corrected episode lands in the right season item instead
+		// of being reparented after grouping (which merged wrongly).
+		base := strings.TrimSuffix(f.path, filepath.Ext(f.path))
+		epNFO := ParseNFO(base + ".nfo")
+		if epNFO != nil {
+			if epNFO.Season >= 0 {
+				season = epNFO.Season
+			}
+			if epNFO.Episode >= 0 {
+				episode = epNFO.Episode
+			}
+		}
 		if episode > maxEp[season] {
 			maxEp[season] = episode
 		}
-		parsed = append(parsed, parsedFile{f, season, episode})
+		parsed = append(parsed, parsedFile{f, season, episode, epNFO})
 	}
 	sort.Slice(parsed, func(i, j int) bool { return parsed[i].f.path < parsed[j].f.path })
-	eps := map[epKey][]foundFile{}
+	eps := map[epKey][]parsedFile{}
 	var epOrder []epKey
 	for _, pf := range parsed {
 		episode := pf.episode
@@ -409,7 +623,7 @@ func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]It
 		if _, ok := eps[k]; !ok {
 			epOrder = append(epOrder, k)
 		}
-		eps[k] = append(eps[k], pf.f)
+		eps[k] = append(eps[k], pf)
 	}
 	sort.Slice(epOrder, func(i, j int) bool {
 		if epOrder[i].season != epOrder[j].season {
@@ -420,7 +634,11 @@ func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]It
 
 	seasonIDs := map[int]int64{}
 	for _, k := range epOrder {
-		files := eps[k]
+		pfiles := eps[k]
+		files := make([]foundFile, len(pfiles))
+		for i, pf := range pfiles {
+			files[i] = pf.f
+		}
 		seasonID, ok := seasonIDs[k.season]
 		if !ok {
 			seasonDir := filepath.Dir(files[0].path)
@@ -428,7 +646,7 @@ func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]It
 				Name: fmt.Sprintf("Season %d", k.season), Path: seasonDir,
 				SeasonNumber: k.season, EpisodeNumber: -1}
 			season.SortName = season.Name
-			seasonID, err = s.upsertItem(season)
+			seasonID, err = s.upsertSeason(exec, season)
 			if err != nil {
 				return err
 			}
@@ -440,30 +658,27 @@ func (s *Service) upsertSeries(lib *Library, g fileGroup, existing map[string]It
 		if epTitle == "" || epTitle == title {
 			epTitle = fmt.Sprintf("Episode %d", k.episode)
 		}
-		base := strings.TrimSuffix(first.path, filepath.Ext(first.path))
-		epNFO := ParseNFO(base + ".nfo")
+		epNFO := pfiles[0].nfo
 		ep := &Item{LibraryID: lib.ID, ParentID: seasonID, SeriesID: showID, Type: "episode",
 			Name: epTitle, Path: first.path, SeasonNumber: k.season, EpisodeNumber: k.episode}
 		applyNFO(ep, epNFO)
-		if epNFO != nil {
-			if epNFO.Season >= 0 {
-				ep.SeasonNumber = epNFO.Season
-			}
-			if epNFO.Episode >= 0 {
-				ep.EpisodeNumber = epNFO.Episode
-			}
-		}
 		ep.SortName = ep.Name
-		epID, err := s.upsertEpisode(ep)
+		epID, err := s.upsertEpisode(exec, ep)
 		if err != nil {
 			return err
 		}
 		if epNFO != nil {
-			s.replacePeopleTags(epID, epNFO)
+			if err := s.replacePeopleTags(exec, epID, epNFO); err != nil {
+				return err
+			}
 		}
-		s.upsertImages(epID, filepath.Dir(first.path), first.path, true)
+		if err := s.upsertImages(exec, epID, filepath.Dir(first.path), first.path, true); err != nil {
+			return err
+		}
 		for _, f := range files {
-			s.upsertFile(epID, f, existing, scan)
+			if err := s.upsertFile(exec, epID, f, existing, scan); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -502,15 +717,18 @@ func applyNFO(it *Item, nfo *NFO) {
 // online scrape > filename): locked items keep their metadata; NFO values
 // overwrite; filename-derived values only fill empty fields once an item
 // has been scraped.
-func (s *Service) upsertItem(it *Item) (int64, error) {
+func (s *Service) upsertItem(exec executor, it *Item) (int64, error) {
 	var id int64
 	var exLocked int
 	var exScraped int64
 	var exName, exOverview, exTmdb, exImdb, exPremiere string
 	var exYear int
-	err := s.db().QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date, year
+	err := exec.QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date, year
 		FROM items WHERE library_id = ? AND path = ? AND type = ?`,
 		it.LibraryID, it.Path, it.Type).Scan(&id, &exLocked, &exScraped, &exName, &exOverview, &exTmdb, &exImdb, &exPremiere, &exYear)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, err
+	}
 	now := time.Now().Unix()
 	if err == nil {
 		name, overview, tmdb, imdb, premiere, year := it.Name, it.Overview, it.TmdbID, it.ImdbID, it.PremiereDate, it.Year
@@ -556,7 +774,7 @@ func (s *Service) upsertItem(it *Item) (int64, error) {
 		if year == 0 {
 			year = exYear
 		}
-		_, err = s.db().Exec(`UPDATE items SET parent_id = ?, series_id = ?, name = ?, sort_name = ?, year = ?,
+		_, err = exec.Exec(`UPDATE items SET parent_id = ?, series_id = ?, name = ?, sort_name = ?, year = ?,
 			overview = ?, tmdb_id = ?, imdb_id = ?, season_number = ?, episode_number = ?, premiere_date = ?,
 			original_name = CASE WHEN ? <> '' THEN ? ELSE original_name END, updated_at = ?
 			WHERE id = ?`,
@@ -565,7 +783,7 @@ func (s *Service) upsertItem(it *Item) (int64, error) {
 			it.OriginalName, it.OriginalName, now, id)
 		return id, err
 	}
-	id, err = s.db().Insert(`INSERT INTO items(library_id, parent_id, series_id, type, name, sort_name, year, overview,
+	id, err = exec.Insert(`INSERT INTO items(library_id, parent_id, series_id, type, name, sort_name, year, overview,
 		tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, created_at, updated_at, original_name)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.LibraryID, nullID(it.ParentID), nullID(it.SeriesID), it.Type, it.Name, it.SortName, it.Year, it.Overview,
@@ -578,14 +796,17 @@ func (s *Service) upsertItem(it *Item) (int64, error) {
 
 // upsertEpisode keys episodes by (series, season, episode) so file renames
 // do not duplicate them.
-func (s *Service) upsertEpisode(ep *Item) (int64, error) {
+func (s *Service) upsertEpisode(exec executor, ep *Item) (int64, error) {
 	var id int64
 	var exLocked int
 	var exScraped int64
 	var exName, exOverview, exTmdb, exImdb, exPremiere string
-	err := s.db().QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date
+	err := exec.QueryRow(`SELECT id, locked, scraped_at, name, overview, tmdb_id, imdb_id, premiere_date
 		FROM items WHERE series_id = ? AND type = 'episode' AND season_number = ? AND episode_number = ?`,
 		ep.SeriesID, ep.SeasonNumber, ep.EpisodeNumber).Scan(&id, &exLocked, &exScraped, &exName, &exOverview, &exTmdb, &exImdb, &exPremiere)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, err
+	}
 	if err == nil {
 		ep.ID = id
 		name, overview, tmdb, imdb, premiere := ep.Name, ep.Overview, ep.TmdbID, ep.ImdbID, ep.PremiereDate
@@ -623,13 +844,34 @@ func (s *Service) upsertEpisode(ep *Item) (int64, error) {
 		if premiere == "" {
 			premiere = exPremiere
 		}
-		_, err = s.db().Exec(`UPDATE items SET parent_id = ?, name = ?, sort_name = ?, overview = ?,
+		_, err = exec.Exec(`UPDATE items SET parent_id = ?, name = ?, sort_name = ?, overview = ?,
 			tmdb_id = ?, imdb_id = ?, premiere_date = ?, path = ?, updated_at = ? WHERE id = ?`,
 			ep.ParentID, name, SortName(name), overview, tmdb, imdb, premiere, ep.Path,
 			time.Now().Unix(), id)
 		return id, err
 	}
-	return s.upsertItem(ep)
+	return s.upsertItem(exec, ep)
+}
+
+// upsertSeason keys seasons by (series, season number), not by path:
+// "Season 1", "第1季" and "S01" folders of one show merge into a single
+// season item (the surviving row keeps its metadata/user data; the
+// recorded path follows the first folder seen this round). Duplicate
+// season rows left by older path-keyed scans lose their episodes to the
+// merged row and are removed by cleanupEmptyContainers.
+func (s *Service) upsertSeason(exec executor, season *Item) (int64, error) {
+	var id int64
+	err := exec.QueryRow(`SELECT id FROM items WHERE series_id = ? AND type = 'season' AND season_number = ? ORDER BY id LIMIT 1`,
+		season.SeriesID, season.SeasonNumber).Scan(&id)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, err
+	}
+	if err == nil {
+		_, err = exec.Exec(`UPDATE items SET parent_id = ?, path = ?, updated_at = ? WHERE id = ?`,
+			season.ParentID, season.Path, time.Now().Unix(), id)
+		return id, err
+	}
+	return s.upsertItem(exec, season)
 }
 
 func nullID(id int64) any {
@@ -639,32 +881,76 @@ func nullID(id int64) any {
 	return id
 }
 
-func (s *Service) upsertFile(itemID int64, f foundFile, existing map[string]ItemFile, scan *Scan) {
-	if old, ok := existing[f.path]; ok && old.Size == f.size && old.Mtime == f.mtime && old.ItemID == itemID {
-		return // unchanged
-	}
+// upsertFile inserts/updates one file row, skipping truly unchanged
+// files. Staleness is size+mtime plus a content fingerprint:
+//   - .strm: sha256 of the file content. A refreshed 115 direct link
+//     often keeps the same length and tools preserve mtime, so
+//     size+mtime alone would keep the dead link forever.
+//   - other files: sibling -mediainfo.json size+mtime, so a changed
+//     sidecar is re-read even when the video itself is untouched.
+//
+// Mediainfo preservation: when no sibling JSON exists and the video
+// size is unchanged (touch-only, or the sidecar was deleted), existing
+// ffprobe/sidecar mediainfo is kept instead of being cleared; when the
+// size changed, mediainfo is cleared so the file re-enters
+// FilesNeedingProbe. Unchanged files are not re-probed or re-read
+// beyond the fingerprint stat/hash above.
+func (s *Service) upsertFile(exec executor, itemID int64, f foundFile, existing map[string]ItemFile, scan *Scan) error {
 	isStrm := strings.EqualFold(filepath.Ext(f.path), ".strm")
-	target := ""
-	if isStrm {
-		if data, err := os.ReadFile(f.path); err == nil {
-			target = strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
-		}
+	fingerprint, target := fileFingerprint(f.path, isStrm)
+	old, known := existing[f.path]
+	if known && old.Size == f.size && old.Mtime == f.mtime && old.ItemID == itemID && old.ContentHash == fingerprint {
+		return nil // unchanged
 	}
-	mediainfo, bitrate := readMediainfo(f.path)
-	_, err := s.db().Exec(`INSERT INTO item_files(item_id, path, size, mtime, is_strm, strm_target, mediainfo_json, bitrate)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	mediainfo, bitrate := "", int64(0)
+	if !isStrm {
+		mediainfo, bitrate = readMediainfo(f.path)
+	}
+	preserve := known && !isStrm && mediainfo == "" && old.HasMediainfo && old.Size == f.size
+	_, err := exec.Exec(`INSERT INTO item_files(item_id, path, size, mtime, is_strm, strm_target, mediainfo_json, bitrate, content_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET item_id = excluded.item_id, size = excluded.size, mtime = excluded.mtime,
-		is_strm = excluded.is_strm, strm_target = excluded.strm_target, mediainfo_json = excluded.mediainfo_json,
-		bitrate = excluded.bitrate`,
-		itemID, f.path, f.size, f.mtime, boolInt(isStrm), target, mediainfo, bitrate)
+		is_strm = excluded.is_strm, strm_target = excluded.strm_target,
+		mediainfo_json = CASE WHEN ? = 1 THEN item_files.mediainfo_json ELSE excluded.mediainfo_json END,
+		bitrate = CASE WHEN ? = 1 THEN item_files.bitrate ELSE excluded.bitrate END,
+		content_hash = excluded.content_hash`,
+		itemID, f.path, f.size, f.mtime, boolInt(isStrm), target, mediainfo, bitrate, fingerprint,
+		boolInt(preserve), boolInt(preserve))
 	if err != nil {
-		return
+		return err
 	}
-	if _, ok := existing[f.path]; ok {
+	if known {
 		scan.Updated++
 	} else {
 		scan.Added++
 	}
+	return nil
+}
+
+// fileFingerprint returns the staleness fingerprint for a file and, for
+// .strm, its current target (first line). Unreadable .strm content
+// yields an empty fingerprint/target; the size/mtime check still applies
+// and a later readable scan refreshes it.
+func fileFingerprint(path string, isStrm bool) (fingerprint, strmTarget string) {
+	if isStrm {
+		// A .strm is a text pointer; cap the read so a misnamed large
+		// file is fingerprinted by stat instead of hashed whole.
+		if info, err := os.Stat(path); err == nil && info.Size() > 1<<20 {
+			return fmt.Sprintf("strm-big:%d:%d", info.Size(), info.ModTime().UnixNano()), ""
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", ""
+		}
+		sum := sha256.Sum256(data)
+		return "strm:" + hex.EncodeToString(sum[:]),
+			strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
+	}
+	base := strings.TrimSuffix(path, filepath.Ext(path))
+	if info, err := os.Stat(base + "-mediainfo.json"); err == nil && !info.IsDir() {
+		return fmt.Sprintf("mi:%d:%d", info.Size(), info.ModTime().UnixNano()), ""
+	}
+	return "", ""
 }
 
 func boolInt(b bool) int {
@@ -720,11 +1006,17 @@ func extractBitrate(data []byte) int64 {
 
 // IsLocked reports whether an item's metadata is locked.
 func (s *Service) IsLocked(itemID int64) bool {
+	locked, err := isLocked(s.db(), itemID)
+	return err == nil && locked
+}
+
+func isLocked(exec executor, itemID int64) (bool, error) {
 	var locked int
-	if err := s.db().QueryRow(`SELECT locked FROM items WHERE id = ?`, itemID).Scan(&locked); err != nil {
-		return false
+	err := exec.QueryRow(`SELECT locked FROM items WHERE id = ?`, itemID).Scan(&locked)
+	if err == sql.ErrNoRows {
+		return false, nil
 	}
-	return locked == 1
+	return locked == 1, err
 }
 
 // SetLocked locks or unlocks an item's metadata (locked items are not
@@ -734,39 +1026,54 @@ func (s *Service) SetLocked(itemID int64, locked bool) error {
 	return err
 }
 
-func (s *Service) replacePeopleTags(itemID int64, nfo *NFO) {
-	if s.IsLocked(itemID) {
-		return
+func (s *Service) replacePeopleTags(exec executor, itemID int64, nfo *NFO) error {
+	locked, err := isLocked(exec, itemID)
+	if err != nil {
+		return err
 	}
-	s.db().Exec(`DELETE FROM item_people WHERE item_id = ?`, itemID)
-	s.db().Exec(`DELETE FROM item_tags WHERE item_id = ?`, itemID)
+	if locked {
+		return nil
+	}
+	if _, err := exec.Exec(`DELETE FROM item_people WHERE item_id = ?`, itemID); err != nil {
+		return err
+	}
+	if _, err := exec.Exec(`DELETE FROM item_tags WHERE item_id = ?`, itemID); err != nil {
+		return err
+	}
 	for i, a := range nfo.Actors {
 		var pid int64
-		err := s.db().QueryRow(`SELECT id FROM people WHERE name = ?`, a.Name).Scan(&pid)
-		if err != nil {
-			pid, err = s.db().Insert(`INSERT INTO people(name) VALUES (?)`, a.Name)
-			if err != nil {
-				continue
-			}
+		err := exec.QueryRow(`SELECT id FROM people WHERE name = ?`, a.Name).Scan(&pid)
+		if err == sql.ErrNoRows {
+			pid, err = exec.Insert(`INSERT INTO people(name) VALUES (?)`, a.Name)
 		}
-		s.db().Exec(`INSERT INTO item_people(item_id, person_id, role, character_name, sort_order) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-			itemID, pid, a.Role, a.Character, i)
+		if err != nil {
+			return err
+		}
+		if _, err := exec.Exec(`INSERT INTO item_people(item_id, person_id, role, character_name, sort_order) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			itemID, pid, a.Role, a.Character, i); err != nil {
+			return err
+		}
 	}
-	addTags := func(names []string, kind string) {
+	addTags := func(names []string, kind string) error {
 		for _, name := range names {
 			var tid int64
-			err := s.db().QueryRow(`SELECT id FROM tags WHERE name = ? AND kind = ?`, name, kind).Scan(&tid)
-			if err != nil {
-				tid, err = s.db().Insert(`INSERT INTO tags(name, kind) VALUES (?, ?)`, name, kind)
-				if err != nil {
-					continue
-				}
+			err := exec.QueryRow(`SELECT id FROM tags WHERE name = ? AND kind = ?`, name, kind).Scan(&tid)
+			if err == sql.ErrNoRows {
+				tid, err = exec.Insert(`INSERT INTO tags(name, kind) VALUES (?, ?)`, name, kind)
 			}
-			s.db().Exec(`INSERT INTO item_tags(item_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, itemID, tid)
+			if err != nil {
+				return err
+			}
+			if _, err := exec.Exec(`INSERT INTO item_tags(item_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, itemID, tid); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
-	addTags(nfo.Genres, "genre")
-	addTags(nfo.Studios, "studio")
+	if err := addTags(nfo.Genres, "genre"); err != nil {
+		return err
+	}
+	return addTags(nfo.Studios, "studio")
 }
 
 var imageNames = []struct {
@@ -783,7 +1090,7 @@ var imageExts = []string{".jpg", ".jpeg", ".png", ".webp"}
 
 // upsertImages registers artwork found next to the media. It only reads the
 // media directory; nothing is written there in either mode.
-func (s *Service) upsertImages(itemID int64, dir, videoPath string, isEpisode bool) {
+func (s *Service) upsertImages(exec executor, itemID int64, dir, videoPath string, isEpisode bool) error {
 	found := map[string]string{} // type -> path (first match wins)
 	add := func(typ, path string) {
 		if _, ok := found[typ]; !ok {
@@ -825,10 +1132,15 @@ func (s *Service) upsertImages(itemID int64, dir, videoPath string, isEpisode bo
 		}
 	}
 	// Replace this item's image set with what exists now.
-	s.db().Exec(`DELETE FROM item_images WHERE item_id = ?`, itemID)
-	for typ, p := range found {
-		s.db().Exec(`INSERT INTO item_images(item_id, type, path) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, itemID, typ, p)
+	if _, err := exec.Exec(`DELETE FROM item_images WHERE item_id = ?`, itemID); err != nil {
+		return err
 	}
+	for typ, p := range found {
+		if _, err := exec.Exec(`INSERT INTO item_images(item_id, type, path) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, itemID, typ, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func fileExists(p string) bool {

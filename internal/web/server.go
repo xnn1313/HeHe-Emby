@@ -67,6 +67,17 @@ type Deps struct {
 type ctxKey string
 
 const userCtxKey ctxKey = "user"
+const authCtxKey ctxKey = "auth-attempt"
+
+// authAttempt carries the rate-limit middleware's authentication
+// result downstream so requireAuth does not authenticate twice.
+// attempted=false means the middleware did not try (no credential
+// presented, or a login-class path); user is nil when attempted and
+// the credential did not validate.
+type authAttempt struct {
+	attempted bool
+	user      *auth.User
+}
 
 // NewHandler builds the full HTTP handler (UI + API + Emby stub).
 func NewHandler(d Deps) http.Handler {
@@ -152,6 +163,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/admin/settings/memory-limit", s.requireAdmin(s.setMemoryLimit))
 	mux.HandleFunc("GET /api/admin/settings/scrape", s.requireAdmin(s.getScrapeSettings))
 	mux.HandleFunc("POST /api/admin/settings/scrape", s.requireAdmin(s.setScrapeSettings))
+	mux.HandleFunc("GET /api/admin/scrape/status", s.requireAdmin(s.scrapeQueueStatus))
 
 	// M1: libraries, browsing, images, scan notifications.
 	mux.HandleFunc("GET /api/libraries", s.requireAuth(s.listLibraries))
@@ -302,31 +314,71 @@ type server struct {
 	trustProxy bool
 }
 
+// classifyRate maps a request path to its rate-limit category.
+// Matching is case-insensitive: this middleware runs before
+// embyCaseInsensitive canonicalizes the path, and lowercase client
+// spellings (/emby/videos/...) used to fall through to the generic
+// API bucket. Order matters: subtitles and images live under
+// Items/Videos prefixes, PlaybackInfo under Items.
+func classifyRate(path string) ratelimit.Category {
+	p := strings.ToLower(path)
+	switch {
+	case p == "/api/login" || p == "/api/setup":
+		return ratelimit.Login
+	case p == "/emby/users/authenticatebyname":
+		return ratelimit.Auth
+	case strings.Contains(p, "/subtitles/"):
+		return ratelimit.Subtitle
+	case strings.Contains(p, "/images/") || strings.HasSuffix(p, "/image") ||
+		strings.HasSuffix(p, "/cover"):
+		return ratelimit.Image
+	case strings.Contains(p, "/videos/") || strings.HasSuffix(p, "/playbackinfo"):
+		return ratelimit.Playback
+	case strings.HasPrefix(p, "/api/admin/"):
+		return ratelimit.Admin
+	case p == "/emby/items" || strings.HasSuffix(p, "/items") ||
+		strings.Contains(p, "/items/latest") || strings.Contains(p, "/items/resume") ||
+		(strings.HasPrefix(p, "/api/libraries/") && strings.HasSuffix(p, "/items")):
+		// Items paging is what full-library sync hammers.
+		return ratelimit.Sync
+	case strings.HasPrefix(p, "/emby/") || strings.HasPrefix(p, "/api/items/") ||
+		strings.HasPrefix(p, "/api/libraries") || p == "/api/search" || p == "/api/facets" ||
+		strings.HasPrefix(p, "/api/people"):
+		return ratelimit.Browse
+	default:
+		return ratelimit.API
+	}
+}
+
+// rateLimit enforces per-category token buckets (batch 4a).
+// Authenticated requests are keyed by user/API-key + category at
+// generous limits, so sync paging, poster walls, Range playback and
+// subtitles are not harmed by shared-IP quotas; unauthenticated
+// requests and login/setup stay on strict per-IP limits. The
+// authentication done here is handed to requireAuth via context, so
+// it costs no extra query versus authenticating in the handler.
 func (s *server) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cat := ratelimit.API
-		path := r.URL.Path
-		switch {
-		case path == "/api/login" || path == "/api/setup":
-			cat = ratelimit.Login
-		case path == "/emby/Users/AuthenticateByName":
-			cat = ratelimit.Auth
-		case strings.HasPrefix(path, "/api/admin/"):
-			cat = ratelimit.Admin
-		case strings.HasPrefix(path, "/emby/Videos/"):
-			cat = ratelimit.Playback
-		case strings.Contains(path, "/images/") || strings.Contains(path, "/Images/"):
-			cat = ratelimit.Image
-		case strings.HasPrefix(path, "/api/libraries/") && strings.HasSuffix(path, "/items"),
-			path == "/api/search", strings.HasPrefix(path, "/api/items/"),
-			strings.HasPrefix(path, "/emby/Users/") && strings.Contains(path, "/Items"):
-			cat = ratelimit.Browse
+		cat := classifyRate(r.URL.Path)
+		key := s.clientIP(r)
+		anon := true
+		if cat != ratelimit.Login && cat != ratelimit.Auth && len(credentialCandidates(r)) > 0 {
+			user, rateKey, ok := s.authenticateWithKey(r)
+			r = r.WithContext(context.WithValue(r.Context(), authCtxKey,
+				authAttempt{attempted: true, user: user}))
+			if ok {
+				key, anon = rateKey, false
+			}
 		}
-		if !s.deps.Limiter.Allow(cat, s.clientIP(r)) {
+		if ok, retry := s.deps.Limiter.AllowRetry(cat, key, anon); !ok {
 			if s.rateMode == "log" {
-				s.log.Warn("rate limit exceeded (log only)", "category", string(cat), "path", path)
+				s.log.Warn("rate limit exceeded (log only)", "category", string(cat), "path", r.URL.Path)
 			} else {
-				w.Header().Set("Retry-After", "60")
+				secs := int(retry.Seconds()) + 1
+				if secs < 1 {
+					secs = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
 				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limited"})
 				return
 			}
@@ -615,7 +667,7 @@ func (s *server) setMemoryLimit(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := s.authenticate(r)
+		user, ok := s.requestUser(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "login required"})
 			return
@@ -641,10 +693,13 @@ func (s *server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 func (s *server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !hasPresentedCredential(r) {
-			next(w, r)
+			// Cookie-only auth does not count as presented here
+			// (historical behavior): serve truly anonymous even if
+			// the rate-limit middleware resolved the cookie.
+			next(w, r.WithContext(context.WithValue(r.Context(), userCtxKey, (*auth.User)(nil))))
 			return
 		}
-		user, ok := s.authenticate(r)
+		user, ok := s.requestUser(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
 			return
@@ -689,7 +744,7 @@ func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		user, ok := s.authenticate(r)
+		user, ok := s.requestUser(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "login required"})
 			return
@@ -702,20 +757,33 @@ func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *server) authenticate(r *http.Request) (*auth.User, bool) {
+// requestUser resolves the caller, reusing the rate-limit
+// middleware's authentication attempt when there was one.
+func (s *server) requestUser(r *http.Request) (*auth.User, bool) {
+	if att, ok := r.Context().Value(authCtxKey).(authAttempt); ok && att.attempted {
+		return att.user, att.user != nil
+	}
+	user, _, ok := s.authenticateWithKey(r)
+	return user, ok
+}
+
+// authenticateWithKey resolves presented credentials to a user plus
+// its rate-limit bucket key ("user:<id>" / "apikey:<id>").
+func (s *server) authenticateWithKey(r *http.Request) (*auth.User, string, bool) {
 	// Try every presented credential: a stale repeated api_key must not
 	// shadow a valid one.
 	for _, token := range credentialCandidates(r) {
 		if user, err := s.deps.Auth.AuthenticateSession(token); err == nil {
-			return user, true
+			return user, "user:" + strconv.FormatInt(user.ID, 10), true
 		}
 		// API keys authenticate as a synthetic user carrying the key's
 		// scope (admin keys keep historical behavior; readonly are not).
-		if scope, ok := s.deps.Auth.AuthenticateAPIKey(token); ok {
-			return &auth.User{ID: 0, Name: "api-key", IsAdmin: scope == auth.APIKeyScopeAdmin, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: scope == auth.APIKeyScopeAdmin, EnableContentDeletion: scope == auth.APIKeyScopeAdmin, HidePlayedInLatest: true}, true
+		if keyID, scope, ok := s.deps.Auth.AuthenticateAPIKeyWithID(token); ok {
+			return &auth.User{ID: 0, Name: "api-key", IsAdmin: scope == auth.APIKeyScopeAdmin, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: scope == auth.APIKeyScopeAdmin, EnableContentDeletion: scope == auth.APIKeyScopeAdmin, HidePlayedInLatest: true},
+				"apikey:" + strconv.FormatInt(keyID, 10), true
 		}
 	}
-	return nil, false
+	return nil, "", false
 }
 
 // credentialCandidates collects tokens from headers, cookie and every
