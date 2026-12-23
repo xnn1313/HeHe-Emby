@@ -365,16 +365,20 @@ func (s *server) embyUsersPublic(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []map[string]any{}
 	for i := range users {
-		if users[i].Disabled {
+		if users[i].Disabled || users[i].IsHidden {
 			continue
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"Id":                    strconv.FormatInt(users[i].ID, 10),
 			"Name":                  users[i].Name,
 			"ServerId":              embyServerID,
 			"HasPassword":           true,
 			"HasConfiguredPassword": true,
-		})
+		}
+		if users[i].HasAvatar && users[i].AvatarTag != "" {
+			entry["PrimaryImageTag"] = users[i].AvatarTag
+		}
+		out = append(out, entry)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

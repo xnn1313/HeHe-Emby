@@ -43,6 +43,7 @@ var staticFS embed.FS
 type Deps struct {
 	Version     string
 	ServerName  string
+	ConfigDir   string // avatar storage under ConfigDir/avatars
 	Auth        *auth.Service
 	Library     *library.Service
 	Scrape      *scrape.Service
@@ -209,8 +210,8 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/items/{id}/markers", s.requireAdmin(s.setMarker))
 	mux.HandleFunc("DELETE /api/items/{id}/markers/{type}", s.requireAdmin(s.deleteMarker))
 	mux.HandleFunc("GET /api/items/{id}/subtitles", s.requireAuth(s.itemSubtitles))
-	mux.HandleFunc("POST /api/items/{id}/subtitles", s.requireAdmin(s.uploadSubtitle))
-	mux.HandleFunc("DELETE /api/items/{id}/subtitles", s.requireAdmin(s.deleteSubtitle))
+	mux.HandleFunc("POST /api/items/{id}/subtitles", s.requireAuth(s.uploadSubtitle)) // subtitle-management gate in handler
+	mux.HandleFunc("DELETE /api/items/{id}/subtitles", s.requireAuth(s.deleteSubtitle))
 	mux.HandleFunc("GET /api/people", s.requireAdmin(s.listPeople))
 	mux.HandleFunc("GET /api/people/{id}", s.requireAuth(s.getPerson))
 	mux.HandleFunc("POST /api/people/merge", s.requireAdmin(s.mergePeople))
@@ -236,6 +237,16 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /emby/Users/AuthenticateByName", s.embyAuthenticateByName)
 	mux.HandleFunc("GET /emby/System/Info", s.requireAuth(s.embySystemInfo))
 	mux.HandleFunc("GET /emby/Users", s.requireAdmin(s.embyUsers))
+	mux.HandleFunc("POST /emby/Users/{id}", s.requireAdmin(s.embyUpdateUser))
+	mux.HandleFunc("POST /emby/Users/{id}/Policy", s.requireAdmin(s.embyUpdatePolicy))
+	mux.HandleFunc("POST /emby/Users/{id}/Configuration", s.requireAuth(s.embyUpdateConfiguration))
+	mux.HandleFunc("POST /emby/Users/{id}/Images/Primary", s.requireAuth(s.uploadAvatar))
+	mux.HandleFunc("DELETE /emby/Users/{id}/Images/Primary", s.requireAuth(s.deleteAvatar))
+	mux.HandleFunc("GET /emby/Users/{id}/Images/Primary", s.optionalAuth(s.userAvatar))
+	mux.HandleFunc("POST /api/admin/users/{id}/avatar", s.requireAdmin(s.uploadAvatar))
+	mux.HandleFunc("DELETE /api/admin/users/{id}/avatar", s.requireAdmin(s.deleteAvatar))
+	mux.HandleFunc("GET /api/admin/settings/global-upload", s.requireAdmin(s.getGlobalUpload))
+	mux.HandleFunc("POST /api/admin/settings/global-upload", s.requireAdmin(s.setGlobalUpload))
 	mux.HandleFunc("GET /emby/Users/{id}", s.requireAuth(s.embyUser))
 	mux.HandleFunc("GET /emby/Users/{id}/Views", s.requireAuth(s.embyViews))
 	mux.HandleFunc("GET /emby/Users/{id}/Items", s.requireAuth(s.embyItems))
@@ -577,6 +588,9 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if !s.loginGate(w, r, token, user, "") {
+		return
+	}
 	s.log.Info("login", "user", user.Name, "ip", ip)
 	setSessionCookie(w, token)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": user})
@@ -767,7 +781,7 @@ func (s *server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		for _, key := range credentialCandidates(r) {
 			if scope, ok := s.deps.Auth.AuthenticateAPIKey(key); ok && scope == auth.APIKeyScopeAdmin {
 				next(w, r.WithContext(context.WithValue(r.Context(), userCtxKey,
-					&auth.User{ID: 0, Name: "api-key", IsAdmin: true, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: true, EnableContentDeletion: true})))
+					&auth.User{ID: 0, Name: "api-key", IsAdmin: true, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: true, EnableContentDeletion: true, EnableAllDevices: true, EnabledDevices: []string{}, DeleteFolderIDs: []int64{}, EnableRemoteAccess: true, EnableUserPreferenceAccess: true, EnableSubtitleDownloading: true, EnableSubtitleManagement: true})))
 				return
 			}
 		}
@@ -806,7 +820,7 @@ func (s *server) authenticateWithKey(r *http.Request) (*auth.User, string, bool)
 		// API keys authenticate as a synthetic user carrying the key's
 		// scope (admin keys keep historical behavior; readonly are not).
 		if keyID, scope, ok := s.deps.Auth.AuthenticateAPIKeyWithID(token); ok {
-			return &auth.User{ID: 0, Name: "api-key", IsAdmin: scope == auth.APIKeyScopeAdmin, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: scope == auth.APIKeyScopeAdmin, EnableContentDeletion: scope == auth.APIKeyScopeAdmin, HidePlayedInLatest: true},
+			return &auth.User{ID: 0, Name: "api-key", IsAdmin: scope == auth.APIKeyScopeAdmin, APIKeyScope: scope, EnableAllFolders: true, EnabledFolderIDs: []int64{}, EnableMediaPlayback: true, EnableContentDownloading: scope == auth.APIKeyScopeAdmin, EnableContentDeletion: scope == auth.APIKeyScopeAdmin, HidePlayedInLatest: true, EnableAllDevices: true, EnabledDevices: []string{}, DeleteFolderIDs: []int64{}, EnableRemoteAccess: true, EnableUserPreferenceAccess: true, EnableSubtitleDownloading: true, EnableSubtitleManagement: scope == auth.APIKeyScopeAdmin},
 				"apikey:" + strconv.FormatInt(keyID, 10), true
 		}
 	}

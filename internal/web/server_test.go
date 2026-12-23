@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/backup"
 	"hehe-emby/internal/cover"
@@ -64,8 +65,13 @@ func testHandlerWithLibrary(t *testing.T) (http.Handler, string, *library.Servic
 	fpSvc := fingerprint.NewService(holder, libSvc, nil)
 	pluginMgr := plugins.NewManager(holder, dir, nil)
 	t.Cleanup(pluginMgr.StopAll)
+	activitySvc := activity.NewService(holder, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go activitySvc.Start(ctx)
 	h := NewHandler(Deps{
-		Version: "test", ServerName: "Test",
+		Activity: activitySvc,
+		Version:  "test", ServerName: "Test", ConfigDir: dir,
 		Auth: authSvc, Library: libSvc, Scrape: scrapeSvc, Ratings: ratingsSvc, Cover: coverSvc, Fingerprint: fpSvc, Plugins: pluginMgr, Scheduler: schedSvc, Backup: backupSvc, Notify: notifySvc, Store: holder, Logs: logging.New("info", nil),
 		SwitchDB: func(choice, dsn string) error {
 			if choice != "sqlite" {

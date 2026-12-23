@@ -32,55 +32,26 @@ import (
 const embyServerID = "heheemby"
 
 func embyUserDTO(u *auth.User) map[string]any {
-	enabled := []string{}
-	for _, id := range u.EnabledFolderIDs {
-		enabled = append(enabled, "lib-"+strconv.FormatInt(id, 10))
-	}
-	return map[string]any{
+	dto := map[string]any{
 		"Id":                    strconv.FormatInt(u.ID, 10),
 		"Name":                  u.Name,
 		"ServerId":              embyServerID,
 		"HasPassword":           true,
 		"HasConfiguredPassword": true,
-		"Configuration": map[string]any{
-			"HidePlayedInLatest": u.HidePlayedInLatest,
-		},
-		"Policy": map[string]any{
-			"IsAdministrator":                u.IsAdmin,
-			"IsHidden":                       false,
-			"IsDisabled":                     u.Disabled,
-			"EnableAllFolders":               u.IsAdmin || u.APIKeyScope != "" || u.EnableAllFolders,
-			"EnabledFolders":                 enabled,
-			"EnableAllChannels":              false,
-			"EnabledChannels":                []string{},
-			"EnableAllDevices":               true,
-			"EnabledDevices":                 []string{},
-			"EnableMediaPlayback":            u.CanPlayback(),
-			"EnableAudioPlaybackTranscoding": false,
-			"EnableVideoPlaybackTranscoding": false,
-			"EnablePlaybackRemuxing":         false,
-			"EnableContentDownloading":       u.CanDownload(),
-			"EnableContentDeletion":          u.CanDelete(),
-			"EnableSubtitleDownloading":      u.CanDownload(),
-			"EnableSubtitleManagement":       u.IsAdmin,
-			"EnableLiveTvAccess":             false,
-			"EnableLiveTvManagement":         false,
-			"EnableSyncTranscoding":          false,
-			"EnableMediaConversion":          false,
-			"EnableAllTags":                  true,
-			"AllowedTags":                    []string{},
-			"BlockedTags":                    []string{},
-			"EnableUserPreferenceAccess":     true,
-			"AccessSchedules":                []any{},
-			"BlockUnratedItems":              []string{},
-			"SimultaneousStreamLimit":        u.MaxConcurrent,
-			"MaxActiveSessions":              u.MaxConcurrent,
-			"RemoteClientBitrateLimit":       u.UploadLimitMbps * 1000000,
-			"LoginAttemptsBeforeLockout":     0,
-			"MaxParentalRating":              0,
-			"InvalidLoginAttemptCount":       0,
-		},
+		"Configuration":         auth.ConfigurationMap(u),
+		"Policy":                auth.PolicyMap(u),
 	}
+	if u.HasAvatar && u.AvatarTag != "" {
+		dto["PrimaryImageTag"] = u.AvatarTag
+		dto["ImageTags"] = map[string]string{"Primary": u.AvatarTag}
+	}
+	if u.LastLoginAt > 0 {
+		dto["LastLoginDate"] = embyTime(u.LastLoginAt)
+	}
+	if u.LastActivityAt > 0 {
+		dto["LastActivityDate"] = embyTime(u.LastActivityAt)
+	}
+	return dto
 }
 
 func embyType(t string) string {
@@ -308,6 +279,9 @@ func (s *server) embyAuthenticateByName(w http.ResponseWriter, r *http.Request) 
 		s.emit(activity.TypeAuthFailed, activity.SeverityWarn, req.Username, s.clientIP(r),
 			map[string]any{"ip": s.clientIP(r), "client": embyAuthField(r, "Client")})
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
+		return
+	}
+	if !s.loginGate(w, r, token, user, deviceID) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1577,7 +1551,7 @@ func (s *server) embyStream(w http.ResponseWriter, r *http.Request) {
 	if ct, ok := videoContentTypes[strings.ToLower(filepath.Ext(servePath))]; ok {
 		w.Header().Set("Content-Type", ct)
 	}
-	http.ServeContent(maybeThrottle(w, user), r, filepath.Base(servePath), info.ModTime(), f)
+	http.ServeContent(s.maybeThrottle(w, user), r, filepath.Base(servePath), info.ModTime(), f)
 }
 
 // relayStrm proxies a strm target through the server, forwarding
@@ -1607,7 +1581,7 @@ func (s *server) relayStrm(w http.ResponseWriter, r *http.Request, target string
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(maybeThrottle(w, user), resp.Body)
+	io.Copy(s.maybeThrottle(w, user), resp.Body)
 }
 
 func (s *server) embySubtitle(w http.ResponseWriter, r *http.Request) {
@@ -1634,6 +1608,10 @@ func (s *server) embySubtitle(w http.ResponseWriter, r *http.Request) {
 		}
 		if !user.CanPlayback() {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "playback not allowed"})
+			return
+		}
+		if dl := r.URL.Query().Get("Download"); (dl == "true" || dl == "1") && !user.CanDownloadSubtitles() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "subtitle downloading not allowed"})
 			return
 		}
 	}
@@ -1852,7 +1830,7 @@ func (s *server) embyDeleteItem(w http.ResponseWriter, r *http.Request) {
 	if !s.requireVisibleItem(w, currentUser(r), id) {
 		return
 	}
-	if !currentUser(r).CanDelete() {
+	if libID, err := s.deps.Library.ItemLibraryID(id); err != nil || !currentUser(r).CanDeleteInLibrary(libID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "deletion not allowed"})
 		return
 	}
@@ -1873,7 +1851,7 @@ func (s *server) deleteItem(w http.ResponseWriter, r *http.Request) {
 	if !s.requireVisibleItem(w, currentUser(r), id) {
 		return
 	}
-	if !currentUser(r).CanDelete() {
+	if libID, err := s.deps.Library.ItemLibraryID(id); err != nil || !currentUser(r).CanDeleteInLibrary(libID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "deletion not allowed"})
 		return
 	}

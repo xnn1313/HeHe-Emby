@@ -35,8 +35,27 @@ type User struct {
 	EnableMediaPlayback      bool    `json:"enable_media_playback"`
 	EnableContentDownloading bool    `json:"enable_content_downloading"`
 	EnableContentDeletion    bool    `json:"enable_content_deletion"`
-	UploadLimitMbps          int     `json:"upload_limit_mbps"` // 0 = unlimited
+	UploadLimitMbps          int     `json:"upload_limit_mbps"` // -1 follow global, 0 unlimited, >0 Mbps cap
 	HidePlayedInLatest       bool    `json:"hide_played_in_latest"`
+	// Batch 4 Policy/Configuration fields.
+	IsHidden                   bool           `json:"is_hidden"`
+	HasAvatar                  bool           `json:"has_avatar"`
+	AvatarTag                  string         `json:"avatar_tag"`
+	AvatarPath                 string         `json:"-"`
+	UploadBurstMB              int            `json:"upload_burst_mb"` // 0 = 1s-of-rate burst
+	EnableAllDevices           bool           `json:"enable_all_devices"`
+	EnabledDevices             []string       `json:"enabled_devices"`
+	DeleteFolderIDs            []int64        `json:"delete_folder_ids"`
+	RemoteBitrateLimitBps      int64          `json:"remote_bitrate_limit_bps"`
+	EnableRemoteAccess         bool           `json:"enable_remote_access"`
+	EnableUserPreferenceAccess bool           `json:"enable_user_preference_access"`
+	EnableSubtitleDownloading  bool           `json:"enable_subtitle_downloading"`
+	EnableSubtitleManagement   bool           `json:"enable_subtitle_management"`
+	PolicyExtra                map[string]any `json:"policy_extra"`
+	Configuration              map[string]any `json:"configuration"`
+	LastLoginAt                int64          `json:"last_login_at"`
+	LastActivityAt             int64          `json:"last_activity_at"`
+	InvalidLoginAttemptCount   int            `json:"invalid_login_attempt_count"`
 	// APIKeyScope is set only for synthetic API-key users: "admin" or
 	// "readonly". Empty for real session users.
 	APIKeyScope string `json:"-"`
@@ -80,16 +99,75 @@ func (u *User) CanDelete() bool {
 	return u != nil && (u.IsAdmin || u.EnableContentDeletion)
 }
 
+// CanDeleteInLibrary: deletion folders restrict where deletion is
+// allowed; an empty list means every (visible) library, preserving
+// pre-batch-4 behavior.
+func (u *User) CanDeleteInLibrary(libraryID int64) bool {
+	if !u.CanDelete() {
+		return false
+	}
+	if u.IsAdmin || len(u.DeleteFolderIDs) == 0 {
+		return true
+	}
+	for _, id := range u.DeleteFolderIDs {
+		if id == libraryID {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *User) CanManageSubtitles() bool {
+	return u != nil && (u.IsAdmin || u.EnableSubtitleManagement)
+}
+func (u *User) CanDownloadSubtitles() bool {
+	return u != nil && (u.IsAdmin || u.EnableSubtitleDownloading)
+}
+
+// DeviceAllowed reports whether deviceID passes the whitelist.
+// EnableAllDevices (default) allows everything; otherwise the exact
+// DeviceId must be listed. Empty deviceID (web UI, no device
+// identity) is exempt - the whitelist targets Emby clients.
+func (u *User) DeviceAllowed(deviceID string) bool {
+	if u == nil || u.EnableAllDevices || deviceID == "" {
+		return true
+	}
+	for _, d := range u.EnabledDevices {
+		if d == deviceID {
+			return true
+		}
+	}
+	return false
+}
+
 const userCols = `id, name, is_admin, disabled, max_concurrent, created_at,
 	enable_all_folders, enable_media_playback, enable_content_downloading,
-	enable_content_deletion, upload_limit_mbps, hide_played_in_latest`
+	enable_content_deletion, upload_limit_mbps, hide_played_in_latest,
+	is_hidden, avatar_path, avatar_tag, upload_burst_mb, device_whitelist_json,
+	delete_library_ids, remote_bitrate_limit_bps, enable_remote_access,
+	enable_user_preference_access, enable_subtitle_downloading,
+	enable_subtitle_management, policy_extra_json, configuration_json, last_login_at`
+
+// userColsPrefixed renders userCols with a table prefix (joins).
+func userColsPrefixed(prefix string) string {
+	parts := strings.Split(userCols, ",")
+	for i := range parts {
+		parts[i] = prefix + strings.TrimSpace(parts[i])
+	}
+	return strings.Join(parts, ", ")
+}
 
 // scanUserRow scans userCols (optionally prefixed columns still scan
 // positionally) into u.
 func scanUserRow(row interface{ Scan(...any) error }, u *User) error {
 	var isAdmin, disabled, allFolders, playback, download, deletion, hidePlayed int
+	var isHidden, remoteAccess, prefAccess, subDL, subMgmt int
+	var deviceJSON, deleteJSON, extraJSON, configJSON string
 	if err := row.Scan(&u.ID, &u.Name, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt,
-		&allFolders, &playback, &download, &deletion, &u.UploadLimitMbps, &hidePlayed); err != nil {
+		&allFolders, &playback, &download, &deletion, &u.UploadLimitMbps, &hidePlayed,
+		&isHidden, &u.AvatarPath, &u.AvatarTag, &u.UploadBurstMB, &deviceJSON,
+		&deleteJSON, &u.RemoteBitrateLimitBps, &remoteAccess, &prefAccess,
+		&subDL, &subMgmt, &extraJSON, &configJSON, &u.LastLoginAt); err != nil {
 		return err
 	}
 	u.IsAdmin = isAdmin == 1
@@ -99,10 +177,80 @@ func scanUserRow(row interface{ Scan(...any) error }, u *User) error {
 	u.EnableContentDownloading = download == 1
 	u.EnableContentDeletion = deletion == 1
 	u.HidePlayedInLatest = hidePlayed == 1
+	u.IsHidden = isHidden == 1
+	u.HasAvatar = u.AvatarPath != ""
+	u.EnableRemoteAccess = remoteAccess == 1
+	u.EnableUserPreferenceAccess = prefAccess == 1
+	u.EnableSubtitleDownloading = subDL == 1
+	u.EnableSubtitleManagement = subMgmt == 1
+	u.EnableAllDevices, u.EnabledDevices = parseDeviceWhitelist(deviceJSON)
+	u.DeleteFolderIDs = parseIDList(deleteJSON)
+	u.PolicyExtra = parseJSONObject(extraJSON)
+	u.Configuration = mergeConfiguration(parseJSONObject(configJSON), u.HidePlayedInLatest)
 	if u.EnabledFolderIDs == nil {
 		u.EnabledFolderIDs = []int64{}
 	}
 	return nil
+}
+
+// hashRow / expiresRow prepend one extra scanned column before
+// userCols so scanUserRow stays the single positional scanner.
+type hashRow struct {
+	row  interface{ Scan(...any) error }
+	hash *string
+}
+
+func (h hashRow) Scan(dest ...any) error {
+	return h.row.Scan(append([]any{h.hash}, dest...)...)
+}
+
+type expiresRow struct {
+	row     interface{ Scan(...any) error }
+	expires *int64
+}
+
+func (e expiresRow) Scan(dest ...any) error {
+	return e.row.Scan(append([]any{e.expires}, dest...)...)
+}
+
+// fillActivity stamps LastActivityAt (latest session) and
+// InvalidLoginAttemptCount (failures since last successful login)
+// for a batch of users in two grouped queries.
+func (s *Service) fillActivity(users []User) {
+	if len(users) == 0 {
+		return
+	}
+	byID := map[int64]*User{}
+	byName := map[string]*User{}
+	for i := range users {
+		byID[users[i].ID] = &users[i]
+		byName[users[i].Name] = &users[i]
+	}
+	if rows, err := s.st().DB.Query(`SELECT user_id, MAX(last_seen_at) FROM sessions GROUP BY user_id`); err == nil {
+		for rows.Next() {
+			var id, ts int64
+			if rows.Scan(&id, &ts) == nil {
+				if u := byID[id]; u != nil {
+					u.LastActivityAt = ts
+				}
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := s.st().DB.Query(`SELECT username, COUNT(*) FROM login_failures
+		WHERE failed_at > COALESCE((SELECT last_login_at FROM users WHERE users.name = login_failures.username), 0)
+		GROUP BY username`); err == nil {
+		for rows.Next() {
+			var name string
+			var n int
+			if rows.Scan(&name, &n) == nil {
+				if u := byName[name]; u != nil {
+					u.InvalidLoginAttemptCount = n
+				}
+			}
+		}
+		rows.Close()
+	}
 }
 
 // loadEnabledFolders fills EnabledFolderIDs from user_libraries.
@@ -378,12 +526,11 @@ func (s *Service) Login(username, password, ip, userAgent string) (string, *User
 func (s *Service) LoginWithDevice(username, password, ip, userAgent, deviceID string) (string, *User, error) {
 	var u User
 	var hash string
-	var isAdmin, disabled, allFolders, playback, download, deletion, hidePlayed int
-	err := s.st().DB.QueryRow(`SELECT id, name, password_hash, is_admin, disabled, max_concurrent, created_at,
-		enable_all_folders, enable_media_playback, enable_content_downloading, enable_content_deletion, upload_limit_mbps, hide_played_in_latest
-		FROM users WHERE name = ?`,
-		strings.TrimSpace(username)).Scan(&u.ID, &u.Name, &hash, &isAdmin, &disabled, &u.MaxConcurrent, &u.CreatedAt,
-		&allFolders, &playback, &download, &deletion, &u.UploadLimitMbps, &hidePlayed)
+	// password_hash first, then userCols positionally via scanUserRow
+	// on a shim row.
+	row := s.st().DB.QueryRow(`SELECT password_hash, `+userCols+` FROM users WHERE name = ?`,
+		strings.TrimSpace(username))
+	err := scanUserRow(hashRow{row, &hash}, &u)
 	if err == sql.ErrNoRows {
 		s.recordFailure(ip, username)
 		return "", nil, ErrBadCredentials
@@ -391,18 +538,13 @@ func (s *Service) LoginWithDevice(username, password, ip, userAgent, deviceID st
 	if err != nil {
 		return "", nil, err
 	}
-	u.IsAdmin = isAdmin == 1
-	u.Disabled = disabled == 1
-	u.EnableAllFolders = allFolders == 1
-	u.EnableMediaPlayback = playback == 1
-	u.EnableContentDownloading = download == 1
-	u.EnableContentDeletion = deletion == 1
-	u.HidePlayedInLatest = hidePlayed == 1
 	s.loadEnabledFolders(&u)
 	if u.Disabled || !VerifyPassword(password, hash) {
 		s.recordFailure(ip, username)
 		return "", nil, ErrBadCredentials
 	}
+	u.LastLoginAt = time.Now().Unix()
+	s.st().DB.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, u.LastLoginAt, u.ID)
 	token, err := s.createSession(u.ID, ip, userAgent, deviceID)
 	return token, &u, err
 }
@@ -483,18 +625,13 @@ func (s *Service) createSession(userID int64, ip, userAgent, deviceID string) (s
 func (s *Service) AuthenticateSession(token string) (*User, error) {
 	var u User
 	var expires int64
-	var hidePlayed int
-	err := s.st().DB.QueryRow(`SELECT u.id, u.name, u.is_admin, u.disabled, u.max_concurrent, u.created_at,
-		u.enable_all_folders, u.enable_media_playback, u.enable_content_downloading,
-		u.enable_content_deletion, u.upload_limit_mbps, u.hide_played_in_latest, s.expires_at
+	row := s.st().DB.QueryRow(`SELECT s.expires_at, `+userColsPrefixed("u.")+`
 		FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
-		hashToken(token)).Scan(&u.ID, &u.Name, &u.IsAdmin, &u.Disabled, &u.MaxConcurrent, &u.CreatedAt,
-		&u.EnableAllFolders, &u.EnableMediaPlayback, &u.EnableContentDownloading,
-		&u.EnableContentDeletion, &u.UploadLimitMbps, &hidePlayed, &expires)
+		hashToken(token))
+	err := scanUserRow(expiresRow{row, &expires}, &u)
 	if err != nil {
 		return nil, err
 	}
-	u.HidePlayedInLatest = hidePlayed == 1
 	if s.now().Unix() > expires || u.Disabled {
 		return nil, ErrBadCredentials
 	}
@@ -527,6 +664,7 @@ func (s *Service) ListUsers() ([]User, error) {
 	}
 	rows.Close()
 	s.loadEnabledFoldersBatch(out)
+	s.fillActivity(out)
 	return out, nil
 }
 
@@ -537,6 +675,9 @@ func (s *Service) GetUser(id int64) (*User, error) {
 		return nil, err
 	}
 	s.loadEnabledFolders(&u)
+	one := []User{u}
+	s.fillActivity(one)
+	u = one[0]
 	return &u, nil
 }
 

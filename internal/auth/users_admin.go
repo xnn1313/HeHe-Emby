@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -49,6 +50,19 @@ type UserUpdate struct {
 	EnableContentDeletion    *bool
 	UploadLimitMbps          *int
 	HidePlayedInLatest       *bool
+	// Batch 4. Slice/map fields: nil = keep, non-nil replaces.
+	IsHidden                   *bool
+	UploadBurstMB              *int
+	EnableAllDevices           *bool
+	EnabledDevices             []string
+	DeleteFolderIDs            []int64
+	RemoteBitrateLimitBps      *int64
+	EnableRemoteAccess         *bool
+	EnableUserPreferenceAccess *bool
+	EnableSubtitleDownloading  *bool
+	EnableSubtitleManagement   *bool
+	PolicyExtra                map[string]any
+	Configuration              map[string]any
 }
 
 // UpdateUser edits a user; the last enabled admin cannot be demoted/disabled.
@@ -106,10 +120,68 @@ func (s *Service) UpdateUser(id int64, up UserUpdate) (*User, error) {
 	}
 	if up.UploadLimitMbps != nil {
 		v := *up.UploadLimitMbps
+		if v < -1 {
+			v = -1 // three-state: -1 follow global, 0 unlimited, >0 cap
+		}
+		s.st().DB.Exec(`UPDATE users SET upload_limit_mbps = ? WHERE id = ?`, v, id)
+	}
+	if up.IsHidden != nil {
+		s.st().DB.Exec(`UPDATE users SET is_hidden = ? WHERE id = ?`, boolToInt(*up.IsHidden), id)
+	}
+	if up.UploadBurstMB != nil {
+		v := *up.UploadBurstMB
 		if v < 0 {
 			v = 0
 		}
-		s.st().DB.Exec(`UPDATE users SET upload_limit_mbps = ? WHERE id = ?`, v, id)
+		s.st().DB.Exec(`UPDATE users SET upload_burst_mb = ? WHERE id = ?`, v, id)
+	}
+	if up.EnableAllDevices != nil || up.EnabledDevices != nil {
+		all, devices := cur.EnableAllDevices, cur.EnabledDevices
+		if up.EnableAllDevices != nil {
+			all = *up.EnableAllDevices
+		}
+		if up.EnabledDevices != nil {
+			devices = up.EnabledDevices
+		}
+		s.st().DB.Exec(`UPDATE users SET device_whitelist_json = ? WHERE id = ?`,
+			marshalDeviceWhitelist(all, devices), id)
+	}
+	if up.DeleteFolderIDs != nil {
+		ids := []int64{}
+		for _, libID := range up.DeleteFolderIDs {
+			if libID > 0 {
+				ids = append(ids, libID)
+			}
+		}
+		b, _ := json.Marshal(ids)
+		s.st().DB.Exec(`UPDATE users SET delete_library_ids = ? WHERE id = ?`, string(b), id)
+	}
+	if up.RemoteBitrateLimitBps != nil {
+		v := *up.RemoteBitrateLimitBps
+		if v < 0 {
+			v = 0
+		}
+		s.st().DB.Exec(`UPDATE users SET remote_bitrate_limit_bps = ? WHERE id = ?`, v, id)
+	}
+	if up.EnableRemoteAccess != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_remote_access = ? WHERE id = ?`, boolToInt(*up.EnableRemoteAccess), id)
+	}
+	if up.EnableUserPreferenceAccess != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_user_preference_access = ? WHERE id = ?`, boolToInt(*up.EnableUserPreferenceAccess), id)
+	}
+	if up.EnableSubtitleDownloading != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_subtitle_downloading = ? WHERE id = ?`, boolToInt(*up.EnableSubtitleDownloading), id)
+	}
+	if up.EnableSubtitleManagement != nil {
+		s.st().DB.Exec(`UPDATE users SET enable_subtitle_management = ? WHERE id = ?`, boolToInt(*up.EnableSubtitleManagement), id)
+	}
+	if up.PolicyExtra != nil {
+		b, _ := json.Marshal(up.PolicyExtra)
+		s.st().DB.Exec(`UPDATE users SET policy_extra_json = ? WHERE id = ?`, string(b), id)
+	}
+	if up.Configuration != nil {
+		b, _ := json.Marshal(up.Configuration)
+		s.st().DB.Exec(`UPDATE users SET configuration_json = ? WHERE id = ?`, string(b), id)
 	}
 	if up.HidePlayedInLatest != nil {
 		s.st().DB.Exec(`UPDATE users SET hide_played_in_latest = ? WHERE id = ?`, boolToInt(*up.HidePlayedInLatest), id)
@@ -166,12 +238,22 @@ func (s *Service) BatchUpdatePermissions(ids []int64, up UserUpdate, includeAdmi
 		}
 		permOnly := UserUpdate{
 			EnableAllFolders: up.EnableAllFolders, EnabledFolderIDs: up.EnabledFolderIDs,
-			EnableMediaPlayback:      up.EnableMediaPlayback,
-			EnableContentDownloading: up.EnableContentDownloading,
-			EnableContentDeletion:    up.EnableContentDeletion,
-			UploadLimitMbps:          up.UploadLimitMbps,
-			HidePlayedInLatest:       up.HidePlayedInLatest,
-			MaxConcurrent:            up.MaxConcurrent,
+			EnableMediaPlayback:        up.EnableMediaPlayback,
+			EnableContentDownloading:   up.EnableContentDownloading,
+			EnableContentDeletion:      up.EnableContentDeletion,
+			UploadLimitMbps:            up.UploadLimitMbps,
+			HidePlayedInLatest:         up.HidePlayedInLatest,
+			MaxConcurrent:              up.MaxConcurrent,
+			IsHidden:                   up.IsHidden,
+			UploadBurstMB:              up.UploadBurstMB,
+			EnableAllDevices:           up.EnableAllDevices,
+			EnabledDevices:             up.EnabledDevices,
+			DeleteFolderIDs:            up.DeleteFolderIDs,
+			RemoteBitrateLimitBps:      up.RemoteBitrateLimitBps,
+			EnableRemoteAccess:         up.EnableRemoteAccess,
+			EnableUserPreferenceAccess: up.EnableUserPreferenceAccess,
+			EnableSubtitleDownloading:  up.EnableSubtitleDownloading,
+			EnableSubtitleManagement:   up.EnableSubtitleManagement,
 		}
 		if _, err := s.UpdateUser(id, permOnly); err == nil {
 			n++
