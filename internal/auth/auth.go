@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"hehe-emby/internal/store"
@@ -122,17 +124,107 @@ func (s *Service) loadEnabledFolders(u *User) {
 	}
 }
 
+// loadEnabledFoldersBatch fills EnabledFolderIDs for many users in
+// one IN query (batch 4a; ListUsers used to query per user).
+func (s *Service) loadEnabledFoldersBatch(users []User) {
+	byID := map[int64]*User{}
+	ids := []any{}
+	ph := []string{}
+	for i := range users {
+		users[i].EnabledFolderIDs = []int64{}
+		if users[i].ID == 0 {
+			continue
+		}
+		byID[users[i].ID] = &users[i]
+		ids = append(ids, users[i].ID)
+		ph = append(ph, "?")
+	}
+	if len(ids) == 0 {
+		return
+	}
+	rows, err := s.st().DB.Query(`SELECT user_id, library_id FROM user_libraries
+		WHERE user_id IN (`+strings.Join(ph, ",")+`) ORDER BY user_id, library_id`, ids...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID, libID int64
+		if rows.Scan(&userID, &libID) == nil {
+			if u := byID[userID]; u != nil {
+				u.EnabledFolderIDs = append(u.EnabledFolderIDs, libID)
+			}
+		}
+	}
+}
+
+// LastSeenWriteInterval bounds how often a session's last_seen_at
+// (and an API key's last_used_at) is written: at most once per
+// interval per session/key (batch 4a). Before this, every
+// authenticated request issued an UPDATE, serializing browse/sync
+// traffic on SQLite's single writer. The admin session list may
+// therefore lag real activity by up to this interval.
+const LastSeenWriteInterval = 5 * time.Minute
+
 // Service implements setup/login/session/api-key operations.
 type Service struct {
 	store          *store.Holder
 	setupCodePath  string
 	sessionTTL     time.Duration
 	setupCodeCache string
+	now            func() time.Time
+	// lastSeenWrites guards last-seen UPDATEs: key ("session:<hash>"
+	// or "apikey:<id>") -> last write time in this process. A fresh
+	// process writes once per session, then throttles.
+	lastSeenMu     sync.Mutex
+	lastSeenWrites map[string]time.Time
 }
 
 // NewService creates the auth service.
 func NewService(h *store.Holder, setupCodePath string, sessionTTL time.Duration) *Service {
-	return &Service{store: h, setupCodePath: setupCodePath, sessionTTL: sessionTTL}
+	return &Service{store: h, setupCodePath: setupCodePath, sessionTTL: sessionTTL,
+		now: time.Now, lastSeenWrites: map[string]time.Time{}}
+}
+
+// shouldWriteLastSeen reports whether a last-seen UPDATE is due for
+// key, recording the write when it is. Expired entries are pruned
+// opportunistically so the map stays bounded by live sessions.
+func (s *Service) shouldWriteLastSeen(key string) bool {
+	now := s.now()
+	s.lastSeenMu.Lock()
+	defer s.lastSeenMu.Unlock()
+	if s.lastSeenWrites == nil {
+		s.lastSeenWrites = map[string]time.Time{}
+	}
+	if last, ok := s.lastSeenWrites[key]; ok && now.Sub(last) < LastSeenWriteInterval {
+		return false
+	}
+	if len(s.lastSeenWrites) > 8192 {
+		for k, last := range s.lastSeenWrites {
+			if now.Sub(last) >= LastSeenWriteInterval {
+				delete(s.lastSeenWrites, k)
+			}
+		}
+	}
+	s.lastSeenWrites[key] = now
+	return true
+}
+
+// noteLastSeenWritten records a last-seen write done elsewhere
+// (session creation/reuse) so the throttle window starts there.
+func (s *Service) noteLastSeenWritten(key string) {
+	s.lastSeenMu.Lock()
+	defer s.lastSeenMu.Unlock()
+	if s.lastSeenWrites == nil {
+		s.lastSeenWrites = map[string]time.Time{}
+	}
+	s.lastSeenWrites[key] = s.now()
+}
+
+func (s *Service) forgetLastSeen(key string) {
+	s.lastSeenMu.Lock()
+	defer s.lastSeenMu.Unlock()
+	delete(s.lastSeenWrites, key)
 }
 
 func (s *Service) st() *store.Store { return s.store.Get() }
@@ -340,6 +432,7 @@ func (s *Service) createSession(userID int64, ip, userAgent, deviceID string) (s
 			if token, derr := s.decryptToken(tokenEnc); derr == nil && hashToken(token) == tokenHash {
 				s.st().DB.Exec(`UPDATE sessions SET expires_at = ?, last_seen_at = ?, user_agent = ?, ip = ? WHERE token_hash = ?`,
 					now.Add(s.sessionTTL).Unix(), now.Unix(), userAgent, ip, tokenHash)
+				s.noteLastSeenWritten("session:" + tokenHash)
 				return token, nil
 			}
 		}
@@ -354,6 +447,7 @@ func (s *Service) createSession(userID int64, ip, userAgent, deviceID string) (s
 	if err != nil {
 		return "", err
 	}
+	s.noteLastSeenWritten("session:" + hashToken(token))
 	return token, nil
 }
 
@@ -373,11 +467,15 @@ func (s *Service) AuthenticateSession(token string) (*User, error) {
 		return nil, err
 	}
 	u.HidePlayedInLatest = hidePlayed == 1
-	if time.Now().Unix() > expires || u.Disabled {
+	if s.now().Unix() > expires || u.Disabled {
 		return nil, ErrBadCredentials
 	}
 	s.loadEnabledFolders(&u)
-	s.st().DB.Exec(`UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`, time.Now().Unix(), hashToken(token))
+	// Throttled last-seen write (batch 4a): at most once per
+	// LastSeenWriteInterval per session, not once per request.
+	if hash := hashToken(token); s.shouldWriteLastSeen("session:" + hash) {
+		s.st().DB.Exec(`UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`, s.now().Unix(), hash)
+	}
 	return &u, nil
 }
 
@@ -400,9 +498,7 @@ func (s *Service) ListUsers() ([]User, error) {
 		return nil, err
 	}
 	rows.Close()
-	for i := range out {
-		s.loadEnabledFolders(&out[i])
-	}
+	s.loadEnabledFoldersBatch(out)
 	return out, nil
 }
 
@@ -419,6 +515,7 @@ func (s *Service) GetUser(id int64) (*User, error) {
 // Logout deletes a session.
 func (s *Service) Logout(token string) error {
 	_, err := s.st().DB.Exec(`DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
+	s.forgetLastSeen("session:" + hashToken(token))
 	return err
 }
 
@@ -521,17 +618,27 @@ func (s *Service) DeleteAPIKey(id int64) error {
 
 // AuthenticateAPIKey checks a presented API key and returns its scope.
 func (s *Service) AuthenticateAPIKey(full string) (string, bool) {
+	_, scope, ok := s.AuthenticateAPIKeyWithID(full)
+	return scope, ok
+}
+
+// AuthenticateAPIKeyWithID is AuthenticateAPIKey plus the key id
+// (rate limiting keys buckets per API key, batch 4a). The
+// last_used_at write is throttled like session last_seen_at.
+func (s *Service) AuthenticateAPIKeyWithID(full string) (int64, string, bool) {
 	var id int64
 	var scope string
 	err := s.st().DB.QueryRow(`SELECT id, scope FROM api_keys WHERE key_hash = ?`, hashToken(full)).Scan(&id, &scope)
 	if err != nil {
-		return "", false
+		return 0, "", false
 	}
-	s.st().DB.Exec(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`, time.Now().Unix(), id)
+	if s.shouldWriteLastSeen("apikey:" + strconv.FormatInt(id, 10)) {
+		s.st().DB.Exec(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`, s.now().Unix(), id)
+	}
 	if scope != APIKeyScopeReadonly {
 		scope = APIKeyScopeAdmin
 	}
-	return scope, true
+	return id, scope, true
 }
 
 func hashToken(token string) string {

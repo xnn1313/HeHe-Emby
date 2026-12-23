@@ -42,9 +42,17 @@ type Item struct {
 	DoubanID      string  `json:"douban_id,omitempty"`
 	ScrapedAt     int64   `json:"scraped_at,omitempty"`
 	Locked        bool    `json:"locked,omitempty"`
-	FromNFO       bool    `json:"-"` // scan-time source marker: metadata came from NFO
-	CreatedAt     int64   `json:"created_at"`
-	UpdatedAt     int64   `json:"updated_at"`
+	// Scrape retry/review state (batch 4c): persisted exponential
+	// backoff for unmatched items plus the best low-confidence
+	// candidate awaiting manual identification.
+	ScrapeAttempts        int     `json:"scrape_attempts,omitempty"`
+	ScrapeNextRetryAt     int64   `json:"scrape_next_retry_at,omitempty"`
+	ScrapeCandidateTmdbID string  `json:"scrape_candidate_tmdb_id,omitempty"`
+	ScrapeCandidateName   string  `json:"scrape_candidate_name,omitempty"`
+	ScrapeCandidateScore  float64 `json:"scrape_candidate_score,omitempty"`
+	FromNFO               bool    `json:"-"` // scan-time source marker: metadata came from NFO
+	CreatedAt             int64   `json:"created_at"`
+	UpdatedAt             int64   `json:"updated_at"`
 }
 
 // ItemFile is one playable file (a version) of an item.
@@ -58,6 +66,8 @@ type ItemFile struct {
 	StrmTarget    string `json:"strm_target,omitempty"`
 	MediainfoJSON string `json:"-"`
 	Bitrate       int64  `json:"bitrate,omitempty"`
+	ContentHash   string `json:"-"` // scan staleness fingerprint (strm hash / mediainfo stat)
+	HasMediainfo  bool   `json:"-"`
 }
 
 // ItemImage is one artwork file of an item.

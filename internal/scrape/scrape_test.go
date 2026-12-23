@@ -17,13 +17,13 @@ func fakeTMDB(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/search/movie", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"results":[{"id":123,"title":"星际穿越","release_date":"2014-11-07","overview":"ov","poster_path":"/poster.jpg","backdrop_path":"/bg.jpg","vote_average":8.7}]}`)
+		fmt.Fprint(w, `{"results":[{"id":123,"title":"星际穿越","original_title":"Interstellar","release_date":"2014-11-07","overview":"ov","poster_path":"/poster.jpg","backdrop_path":"/bg.jpg","vote_average":8.7}]}`)
 	})
 	mux.HandleFunc("/movie/123", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"id":123,"title":"星际穿越","overview":"穿越虫洞","release_date":"2014-11-07","poster_path":"/poster.jpg","backdrop_path":"/bg.jpg","vote_average":8.7,"imdb_id":"tt0816692","genres":[{"id":878,"name":"科幻"}],"production_companies":[{"id":1,"name":"传奇影业"}],"credits":{"cast":[{"id":11,"name":"马修·麦康纳","character":"库珀","profile_path":"/p11.jpg","order":0}],"crew":[{"id":12,"name":"克里斯托弗·诺兰","job":"Director","profile_path":""}]}}`)
 	})
 	mux.HandleFunc("/search/tv", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"results":[{"id":456,"name":"暗黑","first_air_date":"2017-12-01","overview":"ov","poster_path":"/tvposter.jpg","vote_average":8.4}]}`)
+		fmt.Fprint(w, `{"results":[{"id":456,"name":"暗黑","original_name":"Dark","first_air_date":"2017-12-01","overview":"ov","poster_path":"/tvposter.jpg","vote_average":8.4}]}`)
 	})
 	mux.HandleFunc("/tv/456", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"id":456,"name":"暗黑","overview":"时间旅行","first_air_date":"2017-12-01","poster_path":"/tvposter.jpg","vote_average":8.4,"genres":[{"id":18,"name":"剧情"}],"networks":[{"id":2,"name":"Netflix"}],"credits":{"cast":[],"crew":[]},"external_ids":{"imdb_id":"tt5753856"}}`)

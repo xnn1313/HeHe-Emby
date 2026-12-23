@@ -1,12 +1,9 @@
 package library
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -126,35 +123,132 @@ func (s *Service) GetLibrary(id int64) (*Library, error) {
 	return &l, nil
 }
 
-// ListLibraries returns all libraries in display order.
+// ListLibraries returns all libraries in display order. Paths, item
+// counts and covers are batch-loaded with IN queries (batch 4a): the
+// old per-library GetLibrary+cover loop cost ~4 queries per library.
+// Dynamic libraries still count via their rules (one query each;
+// there are only ever a handful).
 func (s *Service) ListLibraries() ([]Library, error) {
-	rows, err := s.db().Query(`SELECT id FROM libraries ORDER BY sort_order, id`)
+	rows, err := s.db().Query(`SELECT id, name, type, mode, sort_order, scrape_language, dynamic_rules, cover_style, created_at FROM libraries ORDER BY sort_order, id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err == nil {
-			ids = append(ids, id)
-		}
-	}
 	out := []Library{}
-	for _, id := range ids {
-		l, err := s.GetLibrary(id)
-		if err != nil {
+	for rows.Next() {
+		var l Library
+		if err := rows.Scan(&l.ID, &l.Name, &l.Type, &l.Mode, &l.SortOrder, &l.ScrapeLanguage, &l.DynamicRules, &l.CoverStyle, &l.CreatedAt); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		// Cover: first top-level item that has a backdrop or primary image.
-		var coverID int64
-		s.db().QueryRow(`SELECT i.id FROM items i JOIN item_images im ON im.item_id = i.id
-			WHERE i.library_id = ? AND (i.parent_id IS NULL OR i.parent_id = 0) AND im.type IN ('Backdrop','Primary')
-			ORDER BY CASE im.type WHEN 'Backdrop' THEN 0 ELSE 1 END, i.created_at DESC, i.id DESC LIMIT 1`, id).Scan(&coverID)
-		l.CoverItemID = coverID
-		out = append(out, *l)
+		out = append(out, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	ids := make([]int64, len(out))
+	byID := map[int64]*Library{}
+	for i := range out {
+		ids[i] = out[i].ID
+		byID[out[i].ID] = &out[i]
+	}
+	// Paths for all libraries in one query, per-library id order kept.
+	if prows, err := s.db().Query(`SELECT library_id, path FROM library_paths WHERE library_id IN (`+placeholders(len(ids))+`) ORDER BY library_id, id`, anyIDs(ids)...); err == nil {
+		for prows.Next() {
+			var libID int64
+			var p string
+			if prows.Scan(&libID, &p) == nil {
+				if l := byID[libID]; l != nil {
+					l.Paths = append(l.Paths, p)
+				}
+			}
+		}
+		prows.Close()
+	}
+	// Top-level item counts grouped by library.
+	if crows, err := s.db().Query(`SELECT library_id, COUNT(*) FROM items
+		WHERE library_id IN (`+placeholders(len(ids))+`) AND type IN ('movie','series') GROUP BY library_id`, anyIDs(ids)...); err == nil {
+		for crows.Next() {
+			var libID int64
+			var n int
+			if crows.Scan(&libID, &n) == nil {
+				if l := byID[libID]; l != nil {
+					l.ItemCount = n
+				}
+			}
+		}
+		crows.Close()
+	}
+	// Cover per library: first row under the same ordering the old
+	// per-library LIMIT 1 query used (Backdrop before Primary, then
+	// newest top-level item).
+	if covRows, err := s.db().Query(`SELECT i.library_id, i.id FROM items i JOIN item_images im ON im.item_id = i.id
+		WHERE i.library_id IN (`+placeholders(len(ids))+`) AND (i.parent_id IS NULL OR i.parent_id = 0) AND im.type IN ('Backdrop','Primary')
+		ORDER BY i.library_id, CASE im.type WHEN 'Backdrop' THEN 0 ELSE 1 END, i.created_at DESC, i.id DESC`, anyIDs(ids)...); err == nil {
+		for covRows.Next() {
+			var libID, itemID int64
+			if covRows.Scan(&libID, &itemID) == nil {
+				if l := byID[libID]; l != nil && l.CoverItemID == 0 {
+					l.CoverItemID = itemID
+				}
+			}
+		}
+		covRows.Close()
+	}
+	for i := range out {
+		if rules, ok := ParseDynamicRules(out[i].DynamicRules); ok {
+			out[i].ItemCount, _ = s.DynamicCount(rules)
+		}
 	}
 	return out, nil
+}
+
+// placeholders returns "?,?,?" for n bind variables.
+func placeholders(n int) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = "?"
+	}
+	return strings.Join(parts, ",")
+}
+
+// anyIDs boxes ids for variadic query args.
+func anyIDs(ids []int64) []any {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return args
+}
+
+// dedupeIDs returns the distinct non-zero ids, first-seen order kept.
+func dedupeIDs(ids []int64) []int64 {
+	seen := map[int64]bool{}
+	out := []int64{}
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// inChunks runs fn over id chunks of at most 400, keeping IN lists
+// well under SQLite/PG bind-variable limits for any page size.
+func inChunks(ids []int64, fn func(chunk []int64)) {
+	const chunkSize = 400
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		fn(ids[start:end])
+	}
 }
 
 // SetDynamicRules updates a dynamic library's rules.
@@ -230,13 +324,22 @@ func (s *Service) SetLibraryOrder(ids []int64) error {
 // --- browsing ---
 
 func scanItem(row interface{ Scan(...any) error }) (*Item, error) {
+	return scanItemExtra(row)
+}
+
+// scanItemExtra scans itemCols plus any trailing columns the query added,
+// so itemCols growth cannot silently break hand-written scans.
+func scanItemExtra(row interface{ Scan(...any) error }, extra ...any) (*Item, error) {
 	var it Item
 	var parent, series sql.NullInt64
 	var locked int
-	err := row.Scan(&it.ID, &it.LibraryID, &parent, &series, &it.Type, &it.Name, &it.SortName,
+	dests := []any{&it.ID, &it.LibraryID, &parent, &series, &it.Type, &it.Name, &it.SortName,
 		&it.Year, &it.Overview, &it.TmdbID, &it.ImdbID, &it.SeasonNumber, &it.EpisodeNumber,
 		&it.PremiereDate, &it.Path, &it.Rating, &it.ScrapedAt, &locked, &it.CreatedAt, &it.UpdatedAt,
-		&it.DoubanRating, &it.MDBListRating, &it.DoubanID, &it.OriginalName)
+		&it.DoubanRating, &it.MDBListRating, &it.DoubanID, &it.OriginalName,
+		&it.ScrapeAttempts, &it.ScrapeNextRetryAt, &it.ScrapeCandidateTmdbID,
+		&it.ScrapeCandidateName, &it.ScrapeCandidateScore}
+	err := row.Scan(append(dests, extra...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +351,8 @@ func scanItem(row interface{ Scan(...any) error }) (*Item, error) {
 
 const itemCols = `id, library_id, parent_id, series_id, type, name, sort_name, year, overview,
 	tmdb_id, imdb_id, season_number, episode_number, premiere_date, path, rating, scraped_at, locked, created_at, updated_at,
-	douban_rating, mdblist_rating, douban_id, original_name`
+	douban_rating, mdblist_rating, douban_id, original_name,
+	scrape_attempts, scrape_next_retry_at, scrape_candidate_tmdb_id, scrape_candidate_name, scrape_candidate_score`
 
 // ListItems returns filtered items (top-level movies/series by default).
 func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
@@ -541,93 +645,6 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 		return nil, 0, err
 	}
 	return s.summarize(items, q.UserID, nil), total, nil
-}
-
-// summarize enriches items with image tags, version/child counts,
-// runtime, series/season names and user data.
-func (s *Service) summarize(items []*Item, userID int64, alsoIn map[int64][]int64) []ItemSummary {
-	out := []ItemSummary{}
-	for _, it := range items {
-		sum := ItemSummary{Item: *it, ImageTags: s.ImageTags(it.ID)}
-		sum.HasPrimary = sum.ImageTags["Primary"] != ""
-		s.db().QueryRow(`SELECT COUNT(*) FROM item_files WHERE item_id = ?`, it.ID).Scan(&sum.Versions)
-		s.db().QueryRow(`SELECT COUNT(*) FROM items WHERE parent_id = ?`, it.ID).Scan(&sum.ChildCount)
-		switch it.Type {
-		case "series":
-			s.db().QueryRow(`SELECT COUNT(*) FROM items WHERE series_id = ? AND type = 'episode'`, it.ID).Scan(&sum.RecursiveItemCount)
-		case "season":
-			sum.RecursiveItemCount = sum.ChildCount
-		}
-		var mediainfo string
-		if err := s.db().QueryRow(`SELECT mediainfo_json FROM item_files WHERE item_id = ? AND mediainfo_json <> '' ORDER BY bitrate DESC, size DESC LIMIT 1`, it.ID).Scan(&mediainfo); err == nil {
-			sum.RunTimeTicks = RuntimeTicks(ItemFile{MediainfoJSON: mediainfo})
-		}
-		if it.SeriesID > 0 {
-			s.db().QueryRow(`SELECT name FROM items WHERE id = ?`, it.SeriesID).Scan(&sum.SeriesName)
-		}
-		if it.Type == "episode" && it.ParentID > 0 {
-			s.db().QueryRow(`SELECT name FROM items WHERE id = ?`, it.ParentID).Scan(&sum.SeasonName)
-		}
-		if trows, err := s.db().Query(`SELECT t.id, t.name, t.kind FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = ? ORDER BY t.kind, t.name`, it.ID); err == nil {
-			for trows.Next() {
-				var tg Tag
-				if trows.Scan(&tg.ID, &tg.Name, &tg.Kind) == nil {
-					if tg.Kind == "genre" {
-						sum.GenreItems = append(sum.GenreItems, tg)
-					} else if tg.Kind == "studio" {
-						sum.StudioItems = append(sum.StudioItems, tg)
-					}
-				}
-			}
-			trows.Close()
-		}
-		if it.ParentID > 0 {
-			sum.ParentImageTags = s.ImageTags(it.ParentID)
-		}
-		if it.SeriesID > 0 {
-			sum.SeriesImageTags = s.ImageTags(it.SeriesID)
-		}
-		if userID > 0 {
-			sum.UserData = s.getUserData(userID, it.ID)
-		}
-		if alsoIn != nil {
-			sum.AlsoIn = alsoIn[it.ID]
-		}
-		out = append(out, sum)
-	}
-	return out
-}
-
-// ImageTags returns type -> tag for an item's artwork. The tag hashes
-// path+size+mtime so replacing a poster invalidates client caches
-// (the old hardcoded "1" never did).
-func (s *Service) ImageTags(itemID int64) map[string]string {
-	rows, err := s.db().Query(`SELECT type, path FROM item_images WHERE item_id = ? ORDER BY type, id`, itemID)
-	if err != nil {
-		return map[string]string{}
-	}
-	type img struct{ typ, path string }
-	var imgs []img
-	for rows.Next() {
-		var im img
-		if rows.Scan(&im.typ, &im.path) == nil {
-			imgs = append(imgs, im)
-		}
-	}
-	rows.Close()
-	out := map[string]string{}
-	for _, im := range imgs {
-		if _, dup := out[im.typ]; dup {
-			continue // first image per type wins (Backdrop may have several)
-		}
-		key := im.path
-		if info, err := os.Stat(im.path); err == nil {
-			key = fmt.Sprintf("%s|%d|%d", im.path, info.Size(), info.ModTime().UnixNano())
-		}
-		sum := sha256.Sum256([]byte(key))
-		out[im.typ] = hex.EncodeToString(sum[:8])
-	}
-	return out
 }
 
 // TagList returns tags of a kind (genre/studio) with item counts,

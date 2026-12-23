@@ -457,6 +457,7 @@ async function pageItem(c,id){
           </div>
           ${(it.genres||[]).length?`<div class="row" style="margin-top:8px">${it.genres.map(g=>`<span class="badge">${esc(g)}</span>`).join('')}</div>`:''}
           ${it.overview?`<p class="small" style="margin-top:12px;max-width:640px">${esc(it.overview)}</p>`:''}
+          ${it.scrape_candidate_tmdb_id&&!it.tmdb_id?`<p class="small" style="margin-top:8px;max-width:640px">刮削待识别：候选「${esc(it.scrape_candidate_name||'')}」（TMDB ${esc(it.scrape_candidate_tmdb_id)}，置信度 ${Math.round((it.scrape_candidate_score||0)*100)}%）未自动应用，可点「手动识别」确认。</p>`:''}
           <div class="row" style="margin-top:16px">
             ${files.map((f,i)=>`<button class="btn" onclick="playItem(${it.id},${f.id},${pos||0})">▶ 播放${files.length>1?' 版本'+(i+1):''}</button>`).join('')}
             <button class="btn secondary" onclick="togglePlayed(${it.id},${played?'false':'true'})">${played?'标为未看':'标为已看'}</button>
@@ -502,7 +503,7 @@ async function togglePlayed(id,played){
 }
 async function scrapeItem(id){
   toast('刮削中…');
-  try{const j=await api('/api/items/'+id+'/scrape',{method:'POST',body:JSON.stringify({force:true})});toast(j.matched?'刮削完成：'+j.name:'没匹配到');render()}catch(e){toast(e.message)}
+  try{const j=await api('/api/items/'+id+'/scrape',{method:'POST',body:JSON.stringify({force:true})});toast(j.matched?'刮削完成：'+j.name:(j.needs_review?'置信度低，未自动匹配（候选：'+(j.candidate_name||'')+'），请手动识别':'没匹配到'));render()}catch(e){toast(e.message)}
 }
 async function toggleLock(id,locked){
   try{await api('/api/items/'+id+'/lock',{method:'POST',body:JSON.stringify({locked})});render()}catch(e){toast(e.message)}
@@ -749,7 +750,8 @@ async function pollJob(id,kind){
   for(let n=0;n<300;n++){
     try{
       const j=await api('/api/libraries/'+id+'/'+kind+'-status');
-      if(el)el.innerHTML=`${kind==='scrape'?'刮削':'探测'}：${j.done||0}/${j.total||0}（成功 ${j.matched||0}，失败 ${j.failed||0}）<div class="progress" style="margin-top:4px"><div style="width:${j.total?Math.round(j.done*100/j.total):0}%"></div></div>`;
+      const q=j.queue?` · 排队 ${j.queue.queued||0}，运行 ${j.queue.running||0}，待识别 ${j.queue.needs_review||0}，退避等待 ${j.queue.waiting_backoff||0}`:'';
+      if(el)el.innerHTML=`${kind==='scrape'?'刮削':'探测'}：${j.done||0}/${j.total||0}（成功 ${j.matched||0}，失败 ${j.failed||0}${q}）<div class="progress" style="margin-top:4px"><div style="width:${j.total?Math.round(j.done*100/j.total):0}%"></div></div>`;
       if(!j.running){toast('任务完成');return}
     }catch(e){break}
     await new Promise(r=>setTimeout(r,2000));
@@ -828,6 +830,8 @@ async function admMetadata(c){
       <div><label>ffprobe</label><select id="sc-ff"><option value="true">启用</option><option value="false">停用</option></select></div>
       <div><label>API 反代地址（可空）</label><input id="sc-base" placeholder="https://…"></div>
       <div><label>图片反代地址（可空）</label><input id="sc-imgbase" placeholder="https://…"></div>
+      <div><label>匹配置信度阈值（0–1，默认 0.6；低于此不自动刮削，待手动识别）</label><input id="sc-threshold" type="number" min="0.05" max="1" step="0.05"></div>
+      <div><label>刮削并发数（1–16，默认 4）</label><input id="sc-workers" type="number" min="1" max="16" step="1"></div>
     </div><div class="row" style="margin-top:12px"><button class="btn" onclick="saveScrape()">保存</button><span id="sc-note" class="tiny muted"></span></div></div>
     <h3>评分源（豆瓣 / MDBList）</h3><div class="card"><div class="form-grid">
       <div><label>豆瓣评分</label><select id="rt-douban"><option value="1">启用</option><option value="0">停用</option></select></div>
@@ -843,6 +847,8 @@ async function admMetadata(c){
     $('#sc-ff').value=j.ffprobe_enabled?'true':'false';
     $('#sc-base').value=j.tmdb_base_url||'';
     $('#sc-imgbase').value=j.tmdb_image_base||'';
+    $('#sc-threshold').value=j.scrape_match_threshold??0.6;
+    $('#sc-workers').value=j.scrape_workers??4;
     $('#sc-note').textContent=(j.tmdb_api_key_set?'Key 已设置（'+(j.tmdb_api_key_masked||'')+'）':'Key 未设置')+(j.ffprobe_present?'':' · 本机未检测到 ffprobe');
     if(j.tmdb_api_key_set)$('#sc-key').placeholder='已设置，留空不改';
     const rt=await api('/api/admin/settings/ratings');
@@ -854,7 +860,7 @@ async function admMetadata(c){
   loadPeople();
 }
 async function saveScrape(){
-  const body={tmdb_language:$('#sc-lang').value,ffprobe_enabled:$('#sc-ff').value==='true',tmdb_base_url:$('#sc-base').value,tmdb_image_base:$('#sc-imgbase').value};
+  const body={tmdb_language:$('#sc-lang').value,ffprobe_enabled:$('#sc-ff').value==='true',tmdb_base_url:$('#sc-base').value,tmdb_image_base:$('#sc-imgbase').value,scrape_match_threshold:parseFloat($('#sc-threshold').value)||0.6,scrape_workers:parseInt($('#sc-workers').value)||4};
   const k=$('#sc-key').value;if(k)body.tmdb_api_key=k;
   try{await api('/api/admin/settings/scrape',{method:'POST',body:JSON.stringify(body)});toast('已保存')}catch(e){toast(e.message)}
 }

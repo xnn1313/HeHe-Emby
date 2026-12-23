@@ -38,7 +38,10 @@ func (s *Service) ApplyScrape(itemID int64, d ScrapeData) error {
 		return fmt.Errorf("item %d is locked", itemID)
 	}
 	now := time.Now().Unix()
-	sets := []string{"scraped_at = ?", "updated_at = ?"}
+	// A successful apply clears the unmatched backoff / review candidate.
+	sets := []string{"scraped_at = ?", "updated_at = ?",
+		"scrape_attempts = 0", "scrape_next_retry_at = 0",
+		"scrape_candidate_tmdb_id = ''", "scrape_candidate_name = ''", "scrape_candidate_score = 0"}
 	args := []any{now, now}
 	add := func(col string, val any, ok bool) {
 		if ok {
@@ -160,15 +163,94 @@ func (s *Service) UpdateEpisodeMeta(itemID int64, name, overview, premiereDate s
 	s.db().Exec(`UPDATE items SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
 }
 
-// ItemsNeedingScrape lists top-level items of a library that have not been
-// scraped yet (or all of them when force is set).
+// RecordScrapeMiss persists one failed/unmatched scrape attempt: the
+// attempt counter increments, nextRetryAt (unix seconds) gates the next
+// scheduled retry, and the best low-confidence candidate (if any) is kept
+// for manual review. An empty candidateTMDBID keeps any previously
+// recorded candidate (e.g. a transient provider error after a review
+// candidate was stored).
+func (s *Service) RecordScrapeMiss(itemID int64, candidateTMDBID, candidateName string, candidateScore float64, nextRetryAt int64) error {
+	if candidateTMDBID != "" {
+		_, err := s.db().Exec(`UPDATE items SET scrape_attempts = scrape_attempts + 1,
+			scrape_next_retry_at = ?, scrape_candidate_tmdb_id = ?,
+			scrape_candidate_name = ?, scrape_candidate_score = ?, updated_at = ?
+			WHERE id = ?`,
+			nextRetryAt, candidateTMDBID, candidateName, candidateScore, time.Now().Unix(), itemID)
+		return err
+	}
+	_, err := s.db().Exec(`UPDATE items SET scrape_attempts = scrape_attempts + 1,
+		scrape_next_retry_at = ?, updated_at = ? WHERE id = ?`,
+		nextRetryAt, time.Now().Unix(), itemID)
+	return err
+}
+
+// ClearScrapeBackoff resets the retry/review state after a successful
+// scrape path that does not go through ApplyScrape (episode backfill).
+func (s *Service) ClearScrapeBackoff(itemID int64) error {
+	_, err := s.db().Exec(`UPDATE items SET scrape_attempts = 0, scrape_next_retry_at = 0,
+		scrape_candidate_tmdb_id = '', scrape_candidate_name = '', scrape_candidate_score = 0
+		WHERE id = ?`, itemID)
+	return err
+}
+
+// SeriesHasUnscrapedEpisodes reports whether a series has episodes that
+// never received episode metadata (new episodes in a matched series).
+func (s *Service) SeriesHasUnscrapedEpisodes(seriesID int64) bool {
+	var n int
+	s.db().QueryRow(`SELECT COUNT(*) FROM items WHERE series_id = ? AND type = 'episode' AND scraped_at = 0`, seriesID).Scan(&n)
+	return n > 0
+}
+
+// ScrapeCounts summarizes scrape queue state from the database for one
+// library (libraryID 0 = all libraries). NeedsReview items have a
+// recorded low-confidence candidate and are still unmatched; Waiting
+// items are unmatched and inside their backoff window; Pending items are
+// unmatched and due for a (re)try; EpisodeBackfill counts matched series
+// with unscraped episodes.
+type ScrapeCounts struct {
+	Pending         int `json:"pending"`
+	Waiting         int `json:"waiting_backoff"`
+	NeedsReview     int `json:"needs_review"`
+	EpisodeBackfill int `json:"episode_backfill"`
+	Matched         int `json:"matched"`
+}
+
+func (s *Service) ScrapeCounts(libraryID int64) (ScrapeCounts, error) {
+	var c ScrapeCounts
+	now := time.Now().Unix()
+	err := s.db().QueryRow(`SELECT
+		COALESCE(SUM(CASE WHEN scraped_at = 0 AND scrape_next_retry_at <= ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN scraped_at = 0 AND scrape_next_retry_at > ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN scraped_at = 0 AND scrape_candidate_tmdb_id <> '' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN scraped_at > 0 THEN 1 ELSE 0 END), 0)
+		FROM items WHERE type IN ('movie','series') AND (? = 0 OR library_id = ?)`,
+		now, now, libraryID, libraryID).Scan(&c.Pending, &c.Waiting, &c.NeedsReview, &c.Matched)
+	if err != nil {
+		return c, err
+	}
+	err = s.db().QueryRow(`SELECT COUNT(*) FROM items s
+		WHERE s.type = 'series' AND s.scraped_at > 0 AND s.tmdb_id <> ''
+		AND (? = 0 OR s.library_id = ?)
+		AND EXISTS (SELECT 1 FROM items e WHERE e.series_id = s.id AND e.type = 'episode' AND e.scraped_at = 0)`,
+		libraryID, libraryID).Scan(&c.EpisodeBackfill)
+	return c, err
+}
+
+// ItemsNeedingScrape lists top-level items of a library due for scraping:
+// never-scraped items whose backoff window has expired, plus matched
+// series that gained unscraped episodes (episode metadata backfill).
+// With force, every top-level item is listed regardless of backoff.
 func (s *Service) ItemsNeedingScrape(libraryID int64, force bool) ([]Item, error) {
 	q := `SELECT ` + itemCols + ` FROM items WHERE library_id = ? AND type IN ('movie','series')`
+	args := []any{libraryID}
 	if !force {
-		q += ` AND scraped_at = 0`
+		q += ` AND scrape_next_retry_at <= ?
+			AND (scraped_at = 0 OR (type = 'series' AND tmdb_id <> '' AND EXISTS
+				(SELECT 1 FROM items e WHERE e.series_id = items.id AND e.type = 'episode' AND e.scraped_at = 0)))`
+		args = append(args, time.Now().Unix())
 	}
 	q += ` ORDER BY id`
-	rows, err := s.db().Query(q, libraryID)
+	rows, err := s.db().Query(q, args...)
 	if err != nil {
 		return nil, err
 	}

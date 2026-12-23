@@ -23,23 +23,27 @@ func (s *server) getScrapeSettings(w http.ResponseWriter, r *http.Request) {
 		masked = "••••" + key[len(key)-min(4, len(key)):]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tmdb_api_key_set": key != "",
-		"tmdb_api_key":     masked,
-		"tmdb_language":    lang,
-		"tmdb_base_url":    base,
-		"tmdb_image_base":  imgBase,
-		"ffprobe_enabled":  ff != "0",
-		"ffprobe_present":  scrape.FFprobeAvailable(),
+		"tmdb_api_key_set":       key != "",
+		"tmdb_api_key":           masked,
+		"tmdb_language":          lang,
+		"tmdb_base_url":          base,
+		"tmdb_image_base":        imgBase,
+		"ffprobe_enabled":        ff != "0",
+		"ffprobe_present":        scrape.FFprobeAvailable(),
+		"scrape_match_threshold": s.deps.Scrape.MatchThreshold(),
+		"scrape_workers":         s.deps.Scrape.Workers(),
 	})
 }
 
 func (s *server) setScrapeSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TMDBAPIKey     *string `json:"tmdb_api_key"`
-		TMDBLanguage   *string `json:"tmdb_language"`
-		TMDBBaseURL    *string `json:"tmdb_base_url"`
-		TMDBImageBase  *string `json:"tmdb_image_base"`
-		FFprobeEnabled *bool   `json:"ffprobe_enabled"`
+		TMDBAPIKey     *string  `json:"tmdb_api_key"`
+		TMDBLanguage   *string  `json:"tmdb_language"`
+		TMDBBaseURL    *string  `json:"tmdb_base_url"`
+		TMDBImageBase  *string  `json:"tmdb_image_base"`
+		FFprobeEnabled *bool    `json:"ffprobe_enabled"`
+		MatchThreshold *float64 `json:"scrape_match_threshold"`
+		Workers        *int     `json:"scrape_workers"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
@@ -69,6 +73,26 @@ func (s *server) setScrapeSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TMDBImageBase != nil {
 		if err := st.SetSetting(scrape.SettingImageBase, strings.TrimSpace(*req.TMDBImageBase)); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if req.MatchThreshold != nil {
+		if *req.MatchThreshold <= 0 || *req.MatchThreshold > 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "scrape_match_threshold must be in (0,1]"})
+			return
+		}
+		if err := st.SetSetting(scrape.SettingMatchThreshold, strconv.FormatFloat(*req.MatchThreshold, 'f', -1, 64)); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if req.Workers != nil {
+		if *req.Workers < 1 || *req.Workers > 16 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "scrape_workers must be in [1,16]"})
+			return
+		}
+		if err := st.SetSetting(scrape.SettingWorkers, strconv.Itoa(*req.Workers)); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -173,7 +197,38 @@ func (s *server) scrapeStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.jobStatus("scrape:"+strconv.FormatInt(id, 10)))
+	job := s.jobStatus("scrape:" + strconv.FormatInt(id, 10))
+	queue, qerr := s.deps.Scrape.Status(id)
+	if qerr != nil {
+		writeJSON(w, http.StatusOK, job)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		*scrapeJob
+		Queue scrape.QueueStatus `json:"queue"`
+	}{job, queue})
+}
+
+// scrapeQueueStatus is the admin queue-visibility endpoint:
+// queued/running/done/failed from the worker pool plus
+// pending/waiting/needs-review/backfill/matched from the database.
+// ?library_id= scopes the database counts (default all libraries).
+func (s *server) scrapeQueueStatus(w http.ResponseWriter, r *http.Request) {
+	var libraryID int64
+	if v := r.URL.Query().Get("library_id"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad library_id"})
+			return
+		}
+		libraryID = id
+	}
+	queue, err := s.deps.Scrape.Status(libraryID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, queue)
 }
 
 func (s *server) probeLibrary(w http.ResponseWriter, r *http.Request) {
