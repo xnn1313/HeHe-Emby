@@ -129,7 +129,15 @@ type ringHandler struct {
 }
 
 func (h *ringHandler) Enabled(ctx context.Context, l slog.Level) bool {
-	return h.base.Enabled(ctx, l)
+	// Batch 7: module overrides apply at runtime even to loggers
+	// created before the override existed.
+	h.mgr.mu.Lock()
+	lv, ok := h.mgr.levels[h.module]
+	h.mgr.mu.Unlock()
+	if ok {
+		return l >= lv.Level()
+	}
+	return l >= h.mgr.global.Level()
 }
 
 func (h *ringHandler) Handle(ctx context.Context, r slog.Record) error {

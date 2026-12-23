@@ -38,6 +38,11 @@ type Item struct {
 	SortName      string  `json:"sort_name,omitempty"`
 	Year          int     `json:"year,omitempty"`
 	Overview      string  `json:"overview,omitempty"`
+	Tagline string `json:"tagline,omitempty"`
+	OfficialRating string `json:"official_rating,omitempty"`
+	RuntimeMinutes int `json:"runtime_minutes,omitempty"`
+	Status string `json:"status,omitempty"`
+	EndDate string `json:"end_date,omitempty"`
 	TmdbID        string  `json:"tmdb_id,omitempty"`
 	ImdbID        string  `json:"imdb_id,omitempty"`
 	SeasonNumber  int     `json:"season_number"`
@@ -87,7 +92,8 @@ type ItemImage struct {
 	ID     int64  `json:"id"`
 	ItemID int64  `json:"item_id"`
 	Type   string `json:"type"` // Primary | Backdrop | Thumb | Logo
-	Path   string `json:"-"`
+	Path   string `json:"path,omitempty"`
+	SortOrder int `json:"sort_order"`
 }
 
 // Person is an actor/director etc. External identity lives in
@@ -107,6 +113,7 @@ type Person struct {
 	Birthday     string `json:"birthday,omitempty"`
 	Deathday     string `json:"deathday,omitempty"`
 	PlaceOfBirth string `json:"place_of_birth,omitempty"`
+	Overview string `json:"overview,omitempty"`
 	ImagePath    string `json:"-"`
 	HasImage     bool   `json:"has_image,omitempty"`
 	Hidden       bool   `json:"hidden,omitempty"`
