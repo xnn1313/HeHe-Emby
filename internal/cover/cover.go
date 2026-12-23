@@ -90,20 +90,26 @@ func (s *Service) SaveManual(libraryID int64, data []byte) (string, error) {
 		return "", err
 	}
 	os.Remove(filepath.Join(dir, fmt.Sprintf("lib-%d.png", libraryID)))
+	os.Remove(filepath.Join(dir, fmt.Sprintf("lib-%d.webp", libraryID)))
 	return dest, nil
 }
 
 // CoverPath returns the generated cover file for a library ("" if none).
 func (s *Service) CoverPath(libraryID int64, animated bool) string {
-	ext := ".jpg"
 	if animated {
-		ext = ".png"
-	}
-	p := filepath.Join(s.coverDir(), fmt.Sprintf("lib-%d%s", libraryID, ext))
-	if _, err := os.Stat(p); err != nil {
+		p := filepath.Join(s.coverDir(), fmt.Sprintf("lib-%d.png", libraryID))
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 		return ""
 	}
-	return p
+	for _, ext := range []string{".jpg", ".webp", ".png"} {
+		p := filepath.Join(s.coverDir(), fmt.Sprintf("lib-%d%s", libraryID, ext))
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
 }
 
 // EnsureFont downloads the configured font (if any) into config/fonts.
@@ -228,71 +234,11 @@ func resizeCover(src image.Image, w, h int) *image.RGBA {
 	return dst
 }
 
-// Generate builds the library cover (JPEG; APNG too when style.Animated).
+// Generate builds the library cover from effective batch-8 params
+// (builtin -> global default style -> per-library override).
 func (s *Service) Generate(libraryID int64) (string, error) {
-	lib, err := s.lib.GetLibrary(libraryID)
-	if err != nil {
-		return "", err
-	}
-	style := ParseStyle(lib.CoverStyle)
-	need := 4
-	switch style.Layout {
-	case "grid3":
-		need = 9
-	case "single":
-		need = 1
-	}
-	posters := s.topPosters(libraryID, need)
-	if len(posters) == 0 {
-		return "", fmt.Errorf("no posters available for cover")
-	}
-	const W, H = 780, 439
-	canvas := image.NewRGBA(image.Rect(0, 0, W, H))
-	draw.Draw(canvas, canvas.Bounds(), image.NewUniform(color.RGBA{20, 20, 22, 255}), image.Point{}, draw.Src)
-	cols, rows := 2, 2
-	if style.Layout == "grid3" {
-		cols, rows = 3, 3
-	} else if style.Layout == "single" {
-		cols, rows = 1, 1
-	}
-	cw, ch := W/cols, H/rows
-	for i := 0; i < cols*rows; i++ {
-		img, err := decodeImage(posters[i%len(posters)])
-		if err != nil {
-			continue
-		}
-		cell := resizeCover(img, cw, ch)
-		x, y := (i%cols)*cw, (i/cols)*ch
-		draw.Draw(canvas, image.Rect(x, y, x+cw, y+ch), cell, image.Point{}, draw.Src)
-	}
-	if style.ShowText {
-		text := style.Text
-		if text == "" {
-			text = lib.Name
-		}
-		if fp, err := s.EnsureFont(); err == nil && fp != "" {
-			if face, err := loadFace(fp, 44); err == nil {
-				drawText(canvas, face, text)
-			}
-		}
-	}
-	if err := os.MkdirAll(s.coverDir(), 0o755); err != nil {
-		return "", err
-	}
-	jpgPath := filepath.Join(s.coverDir(), fmt.Sprintf("lib-%d.jpg", libraryID))
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: 88}); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(jpgPath, buf.Bytes(), 0o644); err != nil {
-		return "", err
-	}
-	if style.Animated {
-		if err := s.generateAPNG(libraryID, posters, style, lib.Name); err != nil {
-			s.log.Warn("apng cover failed", "library", libraryID, "err", err)
-		}
-	}
-	return jpgPath, nil
+	p, _ := s.EffectiveFor(libraryID)
+	return s.GenerateWithParams(libraryID, p)
 }
 
 func (s *Service) generateAPNG(libraryID int64, posters []string, style Style, libName string) error {
