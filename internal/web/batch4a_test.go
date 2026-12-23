@@ -29,10 +29,10 @@ func TestBatch4aClassifyRate(t *testing.T) {
 		"/emby/Items/42/Images/Primary":            ratelimit.Image,
 		"/api/items/42/images/Primary":             ratelimit.Image,
 		"/api/people/7/image":                      ratelimit.Image,
-		"/emby/Videos/42/stream.mkv":               ratelimit.Playback,
-		"/emby/videos/42/stream.mkv":               ratelimit.Playback, // VidHub lowercase
-		"/Videos/42/stream.mkv":                    ratelimit.Playback,
-		"/emby/emby/Videos/42/stream.mkv":          ratelimit.Playback,
+		"/emby/Videos/42/stream.mkv":               ratelimit.Stream, // batch7 stream category
+		"/emby/videos/42/stream.mkv":               ratelimit.Stream, // VidHub lowercase
+		"/Videos/42/stream.mkv":                    ratelimit.Stream,
+		"/emby/emby/Videos/42/stream.mkv":          ratelimit.Stream,
 		"/emby/Items/42/PlaybackInfo":              ratelimit.Playback,
 		"/emby/Videos/42/9/Subtitles/2/Stream.srt": ratelimit.Subtitle,
 		"/videos/42/9/Subtitles/2/0/Stream.srt":    ratelimit.Subtitle,
