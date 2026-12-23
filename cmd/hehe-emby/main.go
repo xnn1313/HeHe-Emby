@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/backup"
 	"hehe-emby/internal/config"
@@ -40,7 +41,7 @@ import (
 	"hehe-emby/internal/web"
 )
 
-const version = "0.14.0"
+const version = "0.16.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -126,8 +127,9 @@ func run() error {
 	backupSvc := backup.NewService(cfg.ConfigDir, version, func(tmpPath string) (string, error) {
 		return dbm.snapshot(holder, tmpPath)
 	}, logs.Logger("backup"))
-	schedSvc := scheduler.NewService(holder, func(kind string, libraryID int64) (string, error) {
-		return runScheduledTask(kind, libraryID, libSvc, scrapeSvc, backupSvc, notifySvc, holder, log)
+	activitySvc := activity.NewService(holder, logs.Logger("activity"))
+	schedSvc := scheduler.NewService(holder, func(ctx context.Context, kind string, libraryID int64, progress func(int)) (string, error) {
+		return runScheduledTask(ctx, kind, libraryID, progress, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log)
 	}, logs.Logger("scheduler"))
 	playState := playstate.New()
 	startedAt := time.Now()
@@ -217,10 +219,10 @@ func run() error {
 			return strings.Join(lines, "\n")
 		},
 		Scan: func(libraryID int64) (string, error) {
-			return runScheduledTask(scheduler.KindScan, libraryID, libSvc, scrapeSvc, backupSvc, notifySvc, holder, log)
+			return runScheduledTask(context.Background(), scheduler.KindScan, libraryID, func(int) {}, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log)
 		},
 		Backup: func() (string, error) {
-			return runScheduledTask(scheduler.KindBackup, 0, libSvc, scrapeSvc, backupSvc, notifySvc, holder, log)
+			return runScheduledTask(context.Background(), scheduler.KindBackup, 0, func(int) {}, libSvc, scrapeSvc, backupSvc, notifySvc, activitySvc, holder, log)
 		},
 		Restart: func() { os.Exit(0) },
 	}, logs.Logger("tgbot"))
@@ -236,6 +238,7 @@ func run() error {
 		Fingerprint: fingerprintSvc,
 		Plugins:     pluginMgr,
 		Scheduler:   schedSvc,
+		Activity:    activitySvc,
 		Backup:      backupSvc,
 		Notify:      notifySvc,
 		PlayState:   playState,
@@ -272,6 +275,7 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go activitySvc.Start(ctx)
 	go schedSvc.Start(ctx)
 	go tgBot.Start(ctx)
 	go func() {
@@ -533,7 +537,7 @@ func fileExists(p string) bool {
 
 // --- scheduled tasks (M4) ---
 
-func runScheduledTask(kind string, libraryID int64, libSvc *library.Service, scrapeSvc *scrape.Service, backupSvc *backup.Service, notifySvc *notify.Service, holder *store.Holder, log *slog.Logger) (string, error) {
+func runScheduledTask(ctx context.Context, kind string, libraryID int64, progress func(int), libSvc *library.Service, scrapeSvc *scrape.Service, backupSvc *backup.Service, notifySvc *notify.Service, activitySvc *activity.Service, holder *store.Holder, log *slog.Logger) (string, error) {
 	st := holder.Get()
 	switch kind {
 	case scheduler.KindScan:
@@ -542,7 +546,11 @@ func runScheduledTask(kind string, libraryID int64, libSvc *library.Service, scr
 			return "", err
 		}
 		var added, updated, removed int
-		for _, l := range libs {
+		for i, l := range libs {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			progress(i * 100 / max(1, len(libs)))
 			scan, err := libSvc.ScanLibrary(l.ID)
 			if err != nil {
 				return "", err
@@ -550,6 +558,10 @@ func runScheduledTask(kind string, libraryID int64, libSvc *library.Service, scr
 			added += scan.Added
 			updated += scan.Updated
 			removed += scan.Removed
+			activitySvc.Emit(activity.TypeLibraryScanDone, activity.SeverityInfo, "scheduler",
+				fmt.Sprintf("library:%d", l.ID),
+				map[string]any{"library_id": l.ID, "added": scan.Added, "updated": scan.Updated, "removed": scan.Removed, "status": scan.Status})
+			progress((i + 1) * 100 / max(1, len(libs)))
 			if auto, _ := st.GetSetting(notify.SettingAutoScrape); auto != "0" && scrapeSvc.Configured() {
 				scrapeSvc.ScrapeLibrary(l.ID, false, nil)
 			}
@@ -564,7 +576,11 @@ func runScheduledTask(kind string, libraryID int64, libSvc *library.Service, scr
 			return "", err
 		}
 		matched, failed := 0, 0
-		for _, l := range libs {
+		for i, l := range libs {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			progress(i * 100 / max(1, len(libs)))
 			m, f, err := scrapeSvc.ScrapeLibrary(l.ID, false, nil)
 			if err != nil {
 				return "", err
@@ -580,7 +596,11 @@ func runScheduledTask(kind string, libraryID int64, libSvc *library.Service, scr
 			return "", err
 		}
 		ok, failed := 0, 0
-		for _, l := range libs {
+		for i, l := range libs {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			progress(i * 100 / max(1, len(libs)))
 			o, f, err := scrapeSvc.ProbeLibrary(l.ID, nil)
 			if err != nil {
 				return "", err

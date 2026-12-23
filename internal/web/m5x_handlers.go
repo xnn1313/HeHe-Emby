@@ -227,12 +227,66 @@ func (s *server) generateCover(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(req.Style)
 		s.deps.Library.SetCoverStyle(id, string(b))
 	}
+	// A manually uploaded cover is never overwritten by generation
+	// unless the caller forces it (?force=1), which also clears the
+	// manual flag.
+	force := r.URL.Query().Get("force") == "1"
+	if lib, err := s.deps.Library.GetLibrary(id); err == nil && lib.ManualCover && !force {
+		writeJSON(w, http.StatusOK, map[string]any{"skipped": true, "manual_cover": true})
+		return
+	}
 	path, err := s.deps.Cover.Generate(id)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "path": path})
+	if force {
+		s.deps.Library.SetManualCover(id, false)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "path": path, "manual_cover": false})
+}
+
+// uploadCover stores a manually uploaded library cover (multipart
+// field "file") and flags manual_cover so generation skips it.
+func (s *server) uploadCover(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Cover == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "cover service unavailable"})
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	if _, err := s.deps.Library.GetLibrary(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
+	if err := r.ParseMultipartForm(20 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad multipart form: " + err.Error()})
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "multipart field file required"})
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 20<<20))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	path, err := s.deps.Cover.SaveManual(id, data)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.deps.Library.SetManualCover(id, true); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "path": path, "manual_cover": true})
 }
 
 func (s *server) libraryCover(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +358,7 @@ func (s *server) detectMarkers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "detect per season: pass a season or episode id"})
 		return
 	}
-	marked, err := s.deps.Fingerprint.DetectSeason(seasonID)
+	marked, err := s.deps.Fingerprint.DetectSeasonManual(seasonID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

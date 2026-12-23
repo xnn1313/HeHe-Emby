@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/memlimit"
 	"hehe-emby/internal/notify"
@@ -79,6 +81,7 @@ func (s *server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 			u = u2
 		}
 	}
+	s.emit(activity.TypeUserCreated, activity.SeverityInfo, actorName(r), u.Name, map[string]any{"user_id": u.ID, "is_admin": u.IsAdmin})
 	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
 }
 
@@ -108,6 +111,11 @@ func (s *server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if req.Disabled != nil && *req.Disabled {
+		s.emit(activity.TypeUserDisabled, activity.SeverityWarn, actorName(r), u.Name, map[string]any{"user_id": u.ID})
+	} else {
+		s.emit(activity.TypeUserPolicyChanged, activity.SeverityInfo, actorName(r), u.Name, map[string]any{"user_id": u.ID})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }
 
@@ -121,6 +129,7 @@ func (s *server) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.emit(activity.TypeUserDeleted, activity.SeverityWarn, actorName(r), strconv.FormatInt(id, 10), map[string]any{"user_id": id})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -152,6 +161,7 @@ func (s *server) adminBatchUsers(w http.ResponseWriter, r *http.Request) {
 		req.IsAdmin = &f
 	case "delete":
 		n, _ := s.deps.Auth.BatchDeleteUsers(req.IDs)
+		s.emit(activity.TypeUserDeleted, activity.SeverityWarn, actorName(r), "batch", map[string]any{"affected": n, "ids": req.IDs})
 		writeJSON(w, http.StatusOK, map[string]any{"affected": n})
 		return
 	case "permissions":
@@ -161,6 +171,11 @@ func (s *server) adminBatchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, _ := s.deps.Auth.BatchUpdateUsers(req.IDs, req.IsAdmin, req.Disabled)
+	if req.Disabled != nil && *req.Disabled {
+		s.emit(activity.TypeUserDisabled, activity.SeverityWarn, actorName(r), "batch", map[string]any{"affected": n, "ids": req.IDs})
+	} else {
+		s.emit(activity.TypeUserPolicyChanged, activity.SeverityInfo, actorName(r), "batch", map[string]any{"affected": n, "ids": req.IDs})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"affected": n})
 }
 
@@ -174,6 +189,9 @@ func (s *server) adminImportUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	preview := r.URL.Query().Get("preview") == "1"
 	created, skipped, err := s.deps.Auth.ImportUsers(req.Users, preview)
+	if err == nil && !preview && len(created) > 0 {
+		s.emit(activity.TypeUserCreated, activity.SeverityInfo, actorName(r), "import", map[string]any{"created": len(created), "skipped": len(skipped)})
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -275,13 +293,21 @@ func (s *server) adminRunTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
 	}
-	go s.deps.Scheduler.RunNow(id)
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
+	run, err := s.deps.Scheduler.RunNow(id)
+	if errors.Is(err, scheduler.ErrAlreadyRunning) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "task already running"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "started", "run": run})
 }
 
 func (s *server) adminListRuns(w http.ResponseWriter, r *http.Request) {
 	taskID, _ := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64)
-	runs, err := s.deps.Scheduler.ListRuns(taskID, 50)
+	runs, err := s.deps.Scheduler.ListRunsFiltered(taskID, r.URL.Query().Get("status"), 50)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -568,4 +594,57 @@ func (s *server) pprofTrace(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) pprofCmdline(w http.ResponseWriter, r *http.Request) {
 	pprof.Cmdline(w, r)
+}
+
+func actorName(r *http.Request) string {
+	if u := currentUser(r); u != nil {
+		return u.Name
+	}
+	return ""
+}
+
+// adminCancelRun cancels a live scheduler run (batch-0 task registry).
+func (s *server) adminCancelRun(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	if !s.deps.Scheduler.CancelRun(id) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "run not live"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelling"})
+}
+
+// adminActivity lists activity events (batch-0 foundation; full
+// console in batch 5).
+func (s *server) adminActivity(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	// Accept both level= (plan) and severity= spellings.
+	severity := q.Get("severity")
+	if severity == "" {
+		severity = q.Get("level")
+	}
+	events, total, err := s.deps.Activity.List(q.Get("type"), severity, limit, offset)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": events, "total": total, "dropped": s.deps.Activity.Dropped(),
+	})
+}
+
+// adminLoginFailures lists recent failed logins for the dashboard.
+func (s *server) adminLoginFailures(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	failures, err := s.deps.Auth.ListLoginFailures(limit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"failures": failures})
 }

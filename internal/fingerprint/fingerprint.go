@@ -117,12 +117,30 @@ func longestCommon(a, b []uint32) (int, int, int) {
 // DetectSeason analyzes episodes of a season and writes intro/credits markers.
 // Returns the number of episodes that got markers.
 func (s *Service) DetectSeason(seasonID int64) (int, error) {
+	return s.detectSeason(seasonID, false)
+}
+
+// DetectSeasonManual is the explicit admin action: it bypasses the
+// markerDetection queue gate (that gate controls automatic queueing)
+// but still respects markersEnabled.
+func (s *Service) DetectSeasonManual(seasonID int64) (int, error) {
+	return s.detectSeason(seasonID, true)
+}
+
+func (s *Service) detectSeason(seasonID int64, manual bool) (int, error) {
 	if !Available() {
 		return 0, fmt.Errorf("ffmpeg not available")
 	}
 	season, err := s.lib.GetItem(seasonID, 0)
 	if err != nil {
 		return 0, err
+	}
+	// Batch-2 marker gates: detection only enters the queue when the
+	// library enables markers and fingerprint detection.
+	if lib, err := s.lib.GetLibrary(season.LibraryID); err == nil {
+		if !lib.Options.MarkersEnabled || (!manual && !lib.Options.MarkerDetection) {
+			return 0, fmt.Errorf("marker detection disabled for this library (options.markersEnabled/markerDetection)")
+		}
 	}
 	type epInfo struct {
 		id     int64

@@ -16,6 +16,14 @@ type Library struct {
 	ItemCount      int      `json:"item_count"`
 	CoverItemID    int64    `json:"cover_item_id,omitempty"`
 	CreatedAt      int64    `json:"created_at"`
+	// Batch 2: per-library options (full document, defaults filled,
+	// unknown fields preserved), the follow-global-resolved view,
+	// last finished scan time (unix seconds, 0 = never scanned) and
+	// whether the cover was manually uploaded.
+	Options          LibraryOptions `json:"options"`
+	EffectiveOptions LibraryOptions `json:"effectiveOptions"`
+	LastScanAt       int64          `json:"last_scan_at"`
+	ManualCover      bool           `json:"manual_cover"`
 }
 
 // Item is one browsable entry (movie / series / season / episode).
@@ -159,7 +167,27 @@ type Scan struct {
 	Added      int    `json:"added"`
 	Updated    int    `json:"updated"`
 	Removed    int    `json:"removed"`
+	Errors     int    `json:"errors"`
 	Message    string `json:"message,omitempty"`
+
+	// runID is the scan_runs row mirroring this scan (batch 2);
+	// repaired counts scanRepair fixes (reported via Message).
+	runID    int64
+	repaired int
+}
+
+// ScanRun is one row of the scan_runs history table (batch 2 API
+// shape: deleted mirrors Scan.Removed).
+type ScanRun struct {
+	ID         int64  `json:"id"`
+	LibraryID  int64  `json:"library_id"`
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt int64  `json:"finished_at"`
+	Added      int    `json:"added"`
+	Updated    int    `json:"updated"`
+	Deleted    int    `json:"deleted"`
+	Errors     int    `json:"errors"`
+	Status     string `json:"status"`
 }
 
 // ListQuery filters item lists.
@@ -194,7 +222,9 @@ type ListQuery struct {
 	Limit          int
 	Offset         int
 	UserID         int64
-	Merge          bool // cross-library merge by TMDB id
+	Merge          bool // merge duplicates by TMDB id (see MergeCross/MergeSame)
+	MergeCross     bool // collapse duplicates from other libraries (enableMerge)
+	MergeSame      bool // collapse duplicates within the same library (mergeSame)
 	// Library permission restriction (batch 3): when RestrictLibraries
 	// is true only VisibleLibraryIDs are returned (empty = none).
 	RestrictLibraries bool

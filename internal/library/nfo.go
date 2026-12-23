@@ -1,10 +1,13 @@
 package library
 
 import (
+	"bytes"
 	"encoding/xml"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // NFO is the parsed subset of an Emby/Kodi NFO file.
@@ -72,9 +75,65 @@ func ParseNFO(path string) *NFO {
 	if err != nil {
 		return nil
 	}
+	n, err := parseNFOData(data)
+	if err != nil {
+		return nil
+	}
+	return n
+}
+
+var entityRe = regexp.MustCompile(`^(amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);`)
+
+// escapeBareAmps escapes & that does not start a valid XML entity.
+func escapeBareAmps(data []byte) []byte {
+	var out bytes.Buffer
+	for i := 0; i < len(data); i++ {
+		if data[i] == '&' && !entityRe.Match(data[i+1:]) {
+			out.WriteString("&amp;")
+			continue
+		}
+		out.WriteByte(data[i])
+	}
+	return out.Bytes()
+}
+
+// ParseNFORepair is ParseNFO with scanRepair semantics: a missing
+// file is (nil, nil, nil); an existing file that fails strict XML
+// parsing is retried after lenient sanitization (UTF-8 BOM, invalid
+// XML characters, bare ampersands). On a successful repair it returns
+// the parsed NFO plus the sanitized document bytes so the caller can
+// replace the broken file; if repair also fails it returns the error.
+func ParseNFORepair(path string) (nfo *NFO, repaired []byte, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, nil // missing NFO is not an error
+	}
+	if n, perr := parseNFOData(data); perr == nil {
+		return n, nil, nil
+	}
+	clean := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	// Drop runes that are illegal in XML 1.0.
+	clean = bytes.Map(func(r rune) rune {
+		if r == utf8.RuneError {
+			return -1
+		}
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+			return -1
+		}
+		return r
+	}, clean)
+	clean = escapeBareAmps(clean)
+	n, perr := parseNFOData(clean)
+	if perr != nil {
+		return nil, nil, perr
+	}
+	return n, clean, nil
+}
+
+func parseNFOData(data []byte) (*NFO, error) {
 	var x nfoXML
 	if err := xml.Unmarshal(data, &x); err != nil {
-		return nil
+		return nil, err
 	}
 	n := &NFO{
 		Title:         strings.TrimSpace(x.Title),
@@ -145,5 +204,5 @@ func ParseNFO(path string) *NFO {
 		n.Actors = append(n.Actors, NFOActor{Name: name, Role: role, Character: strings.TrimSpace(a.Role),
 			ProviderIDs: NormalizeProviderIDs(ids)})
 	}
-	return n
+	return n, nil
 }

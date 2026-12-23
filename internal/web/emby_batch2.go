@@ -783,9 +783,44 @@ func (s *server) embyVirtualFolders(w http.ResponseWriter, r *http.Request) {
 			"ItemId":         "lib-" + strconv.FormatInt(l.ID, 10),
 			"CollectionType": collectionType,
 			"Locations":      l.Paths,
+			// Read-only projection of the library options (batch 2);
+			// never written back from the Emby surface.
+			"LibraryOptions": libraryOptionsProjection(l),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// libraryOptionsProjection maps library options onto the 9 Emby
+// VirtualFolders LibraryOptions fields we can faithfully project:
+//
+//	PreferredMetadataLanguage <- effective metadataLanguage
+//	MetadataCountryCode       <- effective metadataCountry
+//	PreferredImageLanguage    <- imageLanguage (follow -> effective
+//	                             metadata language, none -> "")
+//	EnableEmbeddedTitles      <- retryExternalEpisodeTitles
+//	EnableRealtimeMonitor     <- refreshScan != "none"
+//	SaveLocalMetadata         <- metadataMode == "normal"
+//	EnableAutomaticSeriesGrouping <- mergeSame
+//	EnableChapterImageExtraction  <- markersEnabled
+//	ExtractChapterImagesDuringLibraryScan <- markerDetection
+func libraryOptionsProjection(l library.Library) map[string]any {
+	eff := l.EffectiveOptions
+	imageLang := eff.ImageLanguage
+	if imageLang == "none" {
+		imageLang = ""
+	}
+	return map[string]any{
+		"PreferredMetadataLanguage":             eff.MetadataLanguage,
+		"MetadataCountryCode":                   eff.MetadataCountry,
+		"PreferredImageLanguage":                imageLang,
+		"EnableEmbeddedTitles":                  l.Options.RetryExternalEpisodeTitles,
+		"EnableRealtimeMonitor":                 l.Options.RefreshScan != "none",
+		"SaveLocalMetadata":                     l.Options.MetadataMode == "normal",
+		"EnableAutomaticSeriesGrouping":         l.Options.MergeSame,
+		"EnableChapterImageExtraction":          l.Options.MarkersEnabled,
+		"ExtractChapterImagesDuringLibraryScan": l.Options.MarkerDetection,
+	}
 }
 
 func (s *server) embyLibraryRefresh(w http.ResponseWriter, r *http.Request) {
@@ -796,7 +831,7 @@ func (s *server) embyLibraryRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, l := range libs {
 		if l.Type != "dynamic" {
-			s.startScan(l.ID)
+			s.startScanRefreshMode(l)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
