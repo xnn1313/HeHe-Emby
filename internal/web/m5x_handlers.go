@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/cover"
 	"hehe-emby/internal/library"
@@ -39,6 +40,8 @@ func (s *server) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.emit(activity.TypeUserPasswordChanged, "", user.Name, "",
+		map[string]any{"user_id": user.ID})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -395,9 +398,13 @@ func (s *server) installPlugin(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.deps.Plugins.Install(req.Name)
 	if err != nil {
+		s.emit(activity.TypePluginError, "", actorName(r), req.Name,
+			map[string]any{"name": req.Name, "error": err.Error(), "stage": "install"})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	s.emit(activity.TypePluginInstalled, "", actorName(r), p.Name,
+		map[string]any{"plugin_id": p.ID, "name": p.Name, "version": p.Version})
 	writeJSON(w, http.StatusOK, map[string]any{"plugin": p})
 }
 
@@ -415,9 +422,13 @@ func (s *server) setPluginEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.deps.Plugins.SetEnabled(name, req.Enabled); err != nil {
+		s.emit(activity.TypePluginError, "", actorName(r), name,
+			map[string]any{"name": name, "error": err.Error(), "stage": "enable"})
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.emit(activity.TypePluginUpdated, "", actorName(r), name,
+		map[string]any{"name": name, "enabled": req.Enabled})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -427,9 +438,13 @@ func (s *server) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.deps.Plugins.Uninstall(r.PathValue("name")); err != nil {
+		s.emit(activity.TypePluginError, "", actorName(r), r.PathValue("name"),
+			map[string]any{"name": r.PathValue("name"), "error": err.Error(), "stage": "uninstall"})
 		writeErr(w, err)
 		return
 	}
+	s.emit(activity.TypePluginUninstalled, "", actorName(r), r.PathValue("name"),
+		map[string]any{"name": r.PathValue("name")})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

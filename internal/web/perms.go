@@ -71,13 +71,17 @@ func (s *server) dynamicQueryFor(libID, userID int64, u *auth.User) *library.Lis
 }
 
 // stripSummaryPaths reduces summary item paths to base names.
-func stripSummaryPaths(items []library.ItemSummary, u *auth.User) {
+func stripSummaryPaths(items []library.ItemSummary, u *auth.User, hidePath ...bool) {
 	if u != nil && u.IsAdmin {
 		return
 	}
 	for i := range items {
 		if items[i].Path != "" {
-			items[i].Path = filepath.Base(items[i].Path)
+			if len(hidePath) > 0 && hidePath[0] {
+				items[i].Path = "" // batch6 global gate: fully hidden
+			} else {
+				items[i].Path = filepath.Base(items[i].Path)
+			}
 		}
 	}
 }
@@ -87,22 +91,35 @@ func stripSummaryPaths(items []library.ItemSummary, u *auth.User) {
 // hideStrmUrl option: hidden from non-admins only when it is on;
 // admins always see it. Local paths are always reduced to base names
 // for non-admins.
-func hideDetailPaths(d *library.ItemDetail, u *auth.User, hideStrmURL bool) {
+func hideDetailPaths(d *library.ItemDetail, u *auth.User, hideStrmURL bool, hidePath ...bool) {
 	if u != nil && u.IsAdmin {
 		return
 	}
+	full := len(hidePath) > 0 && hidePath[0]
 	if d.Path != "" {
-		d.Path = filepath.Base(d.Path)
+		if full {
+			d.Path = ""
+		} else {
+			d.Path = filepath.Base(d.Path)
+		}
 	}
 	for i := range d.Files {
-		d.Files[i].Path = filepath.Base(d.Files[i].Path)
+		if full {
+			d.Files[i].Path = ""
+		} else {
+			d.Files[i].Path = filepath.Base(d.Files[i].Path)
+		}
 		if hideStrmURL {
 			d.Files[i].StrmTarget = ""
 		}
 	}
 	for i := range d.Children {
 		if d.Children[i].Path != "" {
-			d.Children[i].Path = filepath.Base(d.Children[i].Path)
+			if full {
+				d.Children[i].Path = ""
+			} else {
+				d.Children[i].Path = filepath.Base(d.Children[i].Path)
+			}
 		}
 	}
 }
@@ -161,6 +178,36 @@ type throttledWriter struct {
 	userID     int64
 	rateBps    float64
 	burstBytes float64
+	concurrent int // batch7: global concurrent-stream strategy
+}
+
+var activeStreams = struct {
+	sync.Mutex
+	seen map[*throttledWriter]time.Time
+}{seen: map[*throttledWriter]time.Time{}}
+
+// effectiveRate divides the cap when active streams exceed the
+// configured concurrency (batch 7 strategy: share, don't reject).
+func (t *throttledWriter) effectiveRate() float64 {
+	if t.concurrent <= 0 {
+		return t.rateBps
+	}
+	now := time.Now()
+	activeStreams.Lock()
+	activeStreams.seen[t] = now
+	n := 0
+	for w, at := range activeStreams.seen {
+		if now.Sub(at) > 10*time.Second {
+			delete(activeStreams.seen, w)
+		} else {
+			n++
+		}
+	}
+	activeStreams.Unlock()
+	if n > t.concurrent {
+		return t.rateBps * float64(t.concurrent) / float64(n)
+	}
+	return t.rateBps
 }
 
 func (t *throttledWriter) Write(p []byte) (int, error) {
@@ -171,7 +218,7 @@ func (t *throttledWriter) Write(p []byte) (int, error) {
 		if len(chunk) > 64*1024 {
 			chunk = chunk[:64*1024]
 		}
-		userUploadLimiter.wait(t.userID, t.rateBps, t.burstBytes, len(chunk))
+		userUploadLimiter.wait(t.userID, t.effectiveRate(), t.burstBytes, len(chunk))
 		n, err := t.ResponseWriter.Write(chunk)
 		total += n
 		if err != nil || n < len(chunk) {
@@ -186,15 +233,40 @@ func (t *throttledWriter) Write(p []byte) (int, error) {
 // positive (admins exempt). Three-state per-user limit: -1 follows
 // the global cap, 0 unlimited, >0 Mbps.
 func (s *server) maybeThrottle(w http.ResponseWriter, u *auth.User) http.ResponseWriter {
-	if u == nil || u.IsAdmin {
+	if u == nil {
+		return w
+	}
+	st := s.deps.Store.Get()
+	get := func(k string) string { v, _ := st.GetSetting(k); return v }
+	if u.APIKeyScope != "" {
+		// batch7: API-key traffic counts toward the global cap only
+		// when configured.
+		if get(settingUploadAPIKey) != "1" {
+			return w
+		}
+		mbps := s.deps.Auth.GlobalUploadLimitMbps()
+		if mbps <= 0 {
+			return w
+		}
+		return &throttledWriter{ResponseWriter: w, userID: 0,
+			rateBps:    float64(mbps) * 1e6 / 8,
+			burstBytes: float64(atoiOr(get(settingUploadBurst), 0)) * 1e6,
+			concurrent: atoiOr(get(settingUploadConcurrent), 0)}
+	}
+	if u.IsAdmin {
 		return w
 	}
 	mbps := s.deps.Auth.EffectiveUploadMbps(u)
 	if mbps <= 0 {
 		return w
 	}
+	burst := float64(u.UploadBurstMB) * 1e6
+	if burst <= 0 {
+		burst = float64(atoiOr(get(settingUploadBurst), 0)) * 1e6
+	}
 	return &throttledWriter{ResponseWriter: w, userID: u.ID,
-		rateBps: float64(mbps) * 1e6 / 8, burstBytes: float64(u.UploadBurstMB) * 1e6}
+		rateBps: float64(mbps) * 1e6 / 8, burstBytes: burst,
+		concurrent: atoiOr(get(settingUploadConcurrent), 0)}
 }
 
 // applyDTOOptions honors EnableImageTypes / EnableImages /

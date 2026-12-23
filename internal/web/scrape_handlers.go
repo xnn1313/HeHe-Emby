@@ -2,10 +2,12 @@ package web
 
 import (
 	"encoding/json"
+	"hehe-emby/internal/display"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/scrape"
 )
 
@@ -155,8 +157,16 @@ func (s *server) scrapeItem(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&req)
 	res, err := s.deps.Scrape.ScrapeItem(id, req.Force)
 	if err != nil {
+		s.emit(activity.TypeMetadataScrapeFailed, "", actorName(r),
+			"item:"+strconv.FormatInt(id, 10),
+			map[string]any{"item_id": id, "error": err.Error()})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
+	}
+	if res != nil && !res.Matched {
+		s.emit(activity.TypeMetadataUnmatched, "", actorName(r),
+			"item:"+strconv.FormatInt(id, 10),
+			map[string]any{"item_id": id, "name": res.Name, "needs_review": res.NeedsReview})
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -288,11 +298,8 @@ func (s *server) personImage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, path, http.StatusFound)
 		return
 	}
-	maxWidth, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
-	format := r.URL.Query().Get("format")
-	if format == "" && strings.Contains(r.Header.Get("Accept"), "image/webp") {
-		format = "webp"
-	}
+	qw, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
+	maxWidth, format := display.EffectiveImageParams(s.browseSettings(), qw, r.Header.Get("Accept"), r.URL.Query().Get("format"))
 	out, err := s.deps.Library.ResizedImage(path, maxWidth, format)
 	if err != nil {
 		http.NotFound(w, r)
