@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/library"
 )
 
@@ -42,6 +45,41 @@ func (s *server) listLibraries(w http.ResponseWriter, r *http.Request) {
 		out = append(out, l)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"libraries": out})
+}
+
+// getLibrary returns one library (admin), including options,
+// effectiveOptions, last_scan_at and manual_cover.
+func (s *server) getLibrary(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	lib, err := s.deps.Library.GetLibrary(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"library": lib})
+}
+
+// scanRuns returns the library's recent scan history (admin).
+func (s *server) scanRuns(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+		return
+	}
+	if _, err := s.deps.Library.GetLibrary(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
+		return
+	}
+	runs, err := s.deps.Library.ScanRuns(id, 20)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
 func (s *server) createLibrary(w http.ResponseWriter, r *http.Request) {
@@ -93,17 +131,29 @@ func (s *server) updateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name           string                `json:"name"`
-		Type           string                `json:"type"`
-		Mode           string                `json:"mode"`
-		Paths          []string              `json:"paths"`
-		ScrapeLanguage *string               `json:"scrape_language"`
-		DynamicRules   *library.DynamicRules `json:"dynamic_rules"`
-		CoverStyle     *string               `json:"cover_style"`
+		Name           string                  `json:"name"`
+		Type           string                  `json:"type"`
+		Mode           string                  `json:"mode"`
+		Paths          []string                `json:"paths"`
+		ScrapeLanguage *string                 `json:"scrape_language"`
+		DynamicRules   *library.DynamicRules   `json:"dynamic_rules"`
+		CoverStyle     *string                 `json:"cover_style"`
+		Options        *library.LibraryOptions `json:"options"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+		// Options type errors already name the field (options.<field>).
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	// Validate options before anything is persisted: an invalid
+	// document must leave the library untouched.
+	if req.Options != nil {
+		if err := req.Options.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		// options.metadataMode is authoritative for the mode column.
+		req.Mode = req.Options.MetadataMode
 	}
 	for _, p := range req.Paths {
 		if info, err := os.Stat(p); err != nil || !info.IsDir() {
@@ -115,6 +165,12 @@ func (s *server) updateLibrary(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	if req.Options != nil {
+		if err := s.deps.Library.SetLibraryOptions(id, *req.Options); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	if req.DynamicRules != nil {
 		s.deps.Library.SetDynamicRules(id, *req.DynamicRules)
@@ -165,7 +221,25 @@ func (s *server) scanLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "library not found"})
 		return
 	}
-	s.startScan(id)
+	// Optional body {"overrides":{...}}: one-scan option overrides,
+	// never persisted. An empty body keeps stored options.
+	var req struct {
+		Overrides *library.ScanOverrides `json:"overrides"`
+	}
+	if r.Body != nil {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if len(bytes.TrimSpace(body)) > 0 {
+			if err := json.Unmarshal(body, &req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad overrides: " + err.Error()})
+				return
+			}
+		}
+	}
+	if req.Overrides != nil {
+		s.startScanOverrides(id, req.Overrides)
+	} else {
+		s.startScan(id)
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
 }
 
@@ -190,6 +264,24 @@ func (s *server) startScan(libraryID int64) {
 	})
 }
 
+// startScanOverrides is startScan with one-scan option overrides.
+func (s *server) startScanOverrides(libraryID int64, ov *library.ScanOverrides) {
+	s.runScan("lib:"+strconv.FormatInt(libraryID, 10), func() (*library.Scan, error) {
+		return s.deps.Library.ScanLibraryWithOverrides(libraryID, ov)
+	})
+}
+
+// startScanRefreshMode runs a tool-refresh scan honoring the
+// library's refreshScan option: quick = scan only (no auto-probe),
+// full = scan then force-scrape the library, none = legacy scan
+// (scan + auto-probe, the pre-batch-2 behavior).
+func (s *server) startScanRefreshMode(lib library.Library) {
+	mode := lib.Options.RefreshScan
+	s.runScanMode("lib:"+strconv.FormatInt(lib.ID, 10), func() (*library.Scan, error) {
+		return s.deps.Library.ScanLibrary(lib.ID)
+	}, mode)
+}
+
 // startScanDir runs a directory-scoped scan (scan-notify).
 func (s *server) startScanDir(libraryID int64, dir string) {
 	s.runScan("dir:"+strconv.FormatInt(libraryID, 10)+":"+dir, func() (*library.Scan, error) {
@@ -198,6 +290,10 @@ func (s *server) startScanDir(libraryID int64, dir string) {
 }
 
 func (s *server) runScan(key string, fn func() (*library.Scan, error)) {
+	s.runScanMode(key, fn, "")
+}
+
+func (s *server) runScanMode(key string, fn func() (*library.Scan, error), refreshMode string) {
 	s.scanMu.Lock()
 	if s.scanning[key] {
 		s.scanMu.Unlock()
@@ -218,10 +314,19 @@ func (s *server) runScan(key string, fn func() (*library.Scan, error)) {
 		}
 		s.log.Info("scan finished", "key", key, "status", scan.Status,
 			"added", scan.Added, "updated", scan.Updated, "removed", scan.Removed)
+		s.emit(activity.TypeLibraryScanDone, activity.SeverityInfo, "system",
+			"library:"+strconv.FormatInt(scan.LibraryID, 10),
+			map[string]any{"library_id": scan.LibraryID, "added": scan.Added,
+				"updated": scan.Updated, "removed": scan.Removed, "status": scan.Status})
 		// Auto-probe media info for newly scanned files so players get
 		// real codec/duration/bitrate without a manual probe run. Only
 		// when the scan actually added/updated files.
-		if scan.LibraryID > 0 && s.deps.Scrape != nil && (scan.Added > 0 || scan.Updated > 0) {
+		if refreshMode == "full" && scan.LibraryID > 0 && s.deps.Scrape != nil {
+			if matched, failed, err := s.deps.Scrape.ScrapeLibrary(scan.LibraryID, true, nil); err == nil {
+				s.log.Info("refresh full scrape finished", "library", scan.LibraryID, "matched", matched, "failed", failed)
+			}
+		}
+		if refreshMode != "quick" && scan.LibraryID > 0 && s.deps.Scrape != nil && (scan.Added > 0 || scan.Updated > 0) {
 			if ok, failed, err := s.deps.Scrape.ProbeLibrary(scan.LibraryID, nil); err == nil && (ok > 0 || failed > 0) {
 				s.log.Info("auto probe finished", "library", scan.LibraryID, "ok", ok, "failed", failed)
 			}
@@ -251,7 +356,8 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 			lq := rules.ToQuery(userID, limit, offset)
 			restrictQuery(&lq, currentUser(r))
 			if q.Get("sort") != "" {
-				lq.Sort = q.Get("sort")
+				lq.Sort = normalizeSort(q.Get("sort"))
+				lq.SortDesc = sortDescParam(q.Get("sort"), q.Get("order"))
 			}
 			if q.Get("genre") != "" {
 				lq.Genre = q.Get("genre")
@@ -272,8 +378,16 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 	lq := library.ListQuery{
 		LibraryID: libID, Type: q.Get("type"), Search: q.Get("search"),
 		Genre: q.Get("genre"), Studio: q.Get("studio"), Year: year,
-		Sort: normalizeSort(q.Get("sort")), Limit: limit, Offset: offset, UserID: userID,
-		Merge: q.Get("merge") == "1",
+		Sort: normalizeSort(q.Get("sort")), SortDesc: sortDescParam(q.Get("sort"), q.Get("order")),
+		Limit: limit, Offset: offset, UserID: userID,
+	}
+	// Merge display gates (batch 2): cross-library merge needs the
+	// personal merge preference (merge=1) AND the library's
+	// enableMerge; same-library merge follows mergeSame alone.
+	if lib, err := s.deps.Library.GetLibrary(libID); err == nil {
+		lq.MergeCross = q.Get("merge") == "1" && lib.Options.EnableMerge
+		lq.MergeSame = lib.Options.MergeSame
+		lq.Merge = lq.MergeCross || lq.MergeSame
 	}
 	restrictQuery(&lq, currentUser(r))
 	items, total, err := s.deps.Library.ListItems(lq)
@@ -303,7 +417,11 @@ func (s *server) getItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
 		return
 	}
-	hideDetailPaths(detail, currentUser(r))
+	hideStrm := false
+	if lib, err := s.deps.Library.GetLibrary(detail.LibraryID); err == nil {
+		hideStrm = lib.Options.HideStrmURL
+	}
+	hideDetailPaths(detail, currentUser(r), hideStrm)
 	writeJSON(w, http.StatusOK, map[string]any{"item": detail})
 }
 

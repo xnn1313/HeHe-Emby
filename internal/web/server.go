@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/backup"
 	"hehe-emby/internal/cover"
@@ -50,6 +51,7 @@ type Deps struct {
 	Fingerprint *fingerprint.Service
 	Plugins     *plugins.Manager
 	Scheduler   *scheduler.Service
+	Activity    *activity.Service
 	Backup      *backup.Service
 	Notify      *notify.Service
 	PlayState   *playstate.Tracker
@@ -88,6 +90,9 @@ func NewHandler(d Deps) http.Handler {
 	if s.deps.PlayState == nil {
 		s.deps.PlayState = playstate.New()
 	}
+	if s.deps.Activity == nil && d.Store != nil {
+		s.deps.Activity = activity.NewService(d.Store, nil)
+	}
 	s.refreshRateSettings()
 	mux := http.NewServeMux()
 
@@ -104,6 +109,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/libraries/dynamic/preview", s.requireAdmin(s.dynamicPreview))
 	mux.HandleFunc("GET /api/libraries/{id}/cover", s.requireAuth(s.libraryCover))
 	mux.HandleFunc("POST /api/libraries/{id}/cover", s.requireAdmin(s.generateCover))
+	mux.HandleFunc("POST /api/libraries/{id}/cover/upload", s.requireAdmin(s.uploadCover))
 	mux.HandleFunc("POST /api/libraries/{id}/ratings", s.requireAdmin(s.fetchLibraryRatings))
 	mux.HandleFunc("GET /api/libraries/{id}/ratings-status", s.requireAdmin(s.ratingsStatus))
 	mux.HandleFunc("POST /api/items/{id}/ratings", s.requireAdmin(s.fetchItemRatings))
@@ -135,6 +141,9 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/admin/tasks/{id}", s.requireAdmin(s.adminDeleteTask))
 	mux.HandleFunc("POST /api/admin/tasks/{id}/run", s.requireAdmin(s.adminRunTask))
 	mux.HandleFunc("GET /api/admin/tasks/runs", s.requireAdmin(s.adminListRuns))
+	mux.HandleFunc("POST /api/admin/tasks/runs/{id}/cancel", s.requireAdmin(s.adminCancelRun))
+	mux.HandleFunc("GET /api/admin/activity", s.requireAdmin(s.adminActivity))
+	mux.HandleFunc("GET /api/admin/login-failures", s.requireAdmin(s.adminLoginFailures))
 	mux.HandleFunc("GET /api/admin/backups", s.requireAdmin(s.adminListBackups))
 	mux.HandleFunc("POST /api/admin/backups", s.requireAdmin(s.adminCreateBackup))
 	mux.HandleFunc("POST /api/admin/backups/upload", s.requireAdmin(s.adminUploadBackup))
@@ -173,10 +182,12 @@ func NewHandler(d Deps) http.Handler {
 	// M1: libraries, browsing, images, scan notifications.
 	mux.HandleFunc("GET /api/libraries", s.requireAuth(s.listLibraries))
 	mux.HandleFunc("POST /api/libraries", s.requireAdmin(s.createLibrary))
+	mux.HandleFunc("GET /api/libraries/{id}", s.requireAdmin(s.getLibrary))
 	mux.HandleFunc("PUT /api/libraries/{id}", s.requireAdmin(s.updateLibrary))
 	mux.HandleFunc("DELETE /api/libraries/{id}", s.requireAdmin(s.deleteLibrary))
 	mux.HandleFunc("POST /api/libraries/order", s.requireAdmin(s.orderLibraries))
 	mux.HandleFunc("POST /api/libraries/{id}/scan", s.requireAdmin(s.scanLibrary))
+	mux.HandleFunc("GET /api/libraries/{id}/scan-runs", s.requireAdmin(s.scanRuns))
 	mux.HandleFunc("GET /api/libraries/{id}/scan-status", s.requireAuth(s.scanStatus))
 	mux.HandleFunc("GET /api/libraries/{id}/items", s.requireAuth(s.listItems))
 	mux.HandleFunc("GET /api/items/{id}", s.requireAuth(s.getItem))
@@ -549,6 +560,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	token, user, err := s.deps.Auth.Login(req.Username, req.Password, ip, r.UserAgent())
 	if errors.Is(err, auth.ErrBadCredentials) {
+		s.emit(activity.TypeAuthFailed, activity.SeverityWarn, req.Username, ip, map[string]any{"ip": ip, "client": "web"})
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "bad username or password"})
 		return
 	}
@@ -868,15 +880,39 @@ func setSessionCookie(w http.ResponseWriter, token string) {
 // normalizeSort maps UI sort names to library sort keys.
 func normalizeSort(s string) string {
 	switch s {
-	case "year_desc", "year":
+	case "year_desc", "year_asc", "year":
 		return "year"
 	case "added", "created":
 		return "created"
 	case "rating":
 		return "rating"
+	case "premiere", "random", "dateplayed", "episode", "name":
+		return s
 	default:
 		return "name"
 	}
+}
+
+// sortDescParam maps the UI sort name + order param to SortDesc.
+// nil keeps the sort key's historical default direction.
+func sortDescParam(sortName, order string) *bool {
+	switch order {
+	case "asc":
+		f := false
+		return &f
+	case "desc":
+		t := true
+		return &t
+	}
+	switch sortName {
+	case "year_asc", "name":
+		f := false
+		return &f
+	case "year_desc", "added", "created", "rating", "premiere", "dateplayed":
+		t := true
+		return &t
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -971,4 +1007,12 @@ func embyCaseInsensitive(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// emit records one activity event (batch-0 foundation). Nil-safe and
+// non-blocking; drops are counted by the activity service.
+func (s *server) emit(typ, severity, actor, target string, payload any) {
+	if s.deps.Activity != nil {
+		s.deps.Activity.Emit(typ, severity, actor, target, payload)
+	}
 }

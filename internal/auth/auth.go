@@ -412,6 +412,34 @@ func (s *Service) recordFailure(ip, username string) {
 		ip, username, time.Now().Unix())
 }
 
+// LoginFailure is one failed-login record.
+type LoginFailure struct {
+	IP       string `json:"ip"`
+	Username string `json:"username"`
+	FailedAt int64  `json:"failed_at"`
+}
+
+// ListLoginFailures returns recent failed logins, newest first.
+func (s *Service) ListLoginFailures(limit int) ([]LoginFailure, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.st().DB.Query(`SELECT ip, username, failed_at FROM login_failures ORDER BY failed_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LoginFailure{}
+	for rows.Next() {
+		var f LoginFailure
+		if err := rows.Scan(&f.IP, &f.Username, &f.FailedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // RecentFailures counts login failures from an IP within the window.
 func (s *Service) RecentFailures(ip string, window time.Duration) (int, error) {
 	var n int

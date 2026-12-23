@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	_ "image/gif" // manual-cover upload decoding
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -66,6 +67,31 @@ func NewService(h *store.Holder, lib *library.Service, metadataDir string, log *
 }
 
 func (s *Service) coverDir() string { return filepath.Join(s.metadataDir, "covers") }
+
+// SaveManual stores an uploaded manual cover (JPEG/PNG/GIF bytes) as
+// the library's cover, re-encoded to JPEG so CoverPath/GET serve it
+// uniformly. Any animated APNG is removed so the manual cover wins.
+// The caller flags libraries.manual_cover.
+func (s *Service) SaveManual(libraryID int64, data []byte) (string, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("unsupported cover image (jpeg/png/gif only): %v", err)
+	}
+	dir := s.coverDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		return "", err
+	}
+	dest := filepath.Join(dir, fmt.Sprintf("lib-%d.jpg", libraryID))
+	if err := os.WriteFile(dest, buf.Bytes(), 0o644); err != nil {
+		return "", err
+	}
+	os.Remove(filepath.Join(dir, fmt.Sprintf("lib-%d.png", libraryID)))
+	return dest, nil
+}
 
 // CoverPath returns the generated cover file for a library ("" if none).
 func (s *Service) CoverPath(libraryID int64, animated bool) string {

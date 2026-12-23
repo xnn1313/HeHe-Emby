@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/library"
 	"hehe-emby/internal/notify"
@@ -303,6 +305,8 @@ func (s *server) embyAuthenticateByName(w http.ResponseWriter, r *http.Request) 
 	deviceID := embyAuthField(r, "DeviceId")
 	token, user, err := s.deps.Auth.LoginWithDevice(req.Username, pw, s.clientIP(r), r.UserAgent(), deviceID)
 	if err != nil {
+		s.emit(activity.TypeAuthFailed, activity.SeverityWarn, req.Username, s.clientIP(r),
+			map[string]any{"ip": s.clientIP(r), "client": embyAuthField(r, "Client")})
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return
 	}
@@ -1239,9 +1243,11 @@ func externalSubtitleDisplayTitle(sub library.Subtitle) string {
 }
 
 // embyMediaSources builds MediaSources for detail/PlaybackInfo.
-// Non-admin users never see real paths: strm direct links (which may
-// embed cloud-drive tokens) and local absolute paths are reduced to the
-// file's base name. DirectStreamUrl and subtitle DeliveryUrl carry the
+// Local absolute paths are always reduced to the file's base name.
+// The strm target URL follows the library's hideStrmUrl option:
+// hidden from non-admins when on (it may embed cloud-drive tokens),
+// visible to admins always and to non-admins when off (direct-play
+// clients). DirectStreamUrl and subtitle DeliveryUrl carry the
 // caller's token so player kernels following the URL don't get a 401.
 // URLs carry no /emby prefix (Nova form): VidHub prepends its server
 // base (/emby) to relative URLs, so /emby/Videos/... became
@@ -1255,17 +1261,23 @@ func (s *server) embyMediaSources(detail *library.ItemDetail, user *auth.User, t
 	if playSessionID != "" {
 		sessionQ = "&PlaySessionId=" + url.QueryEscape(playSessionID)
 	}
+	hideStrm := false
+	markersEnabled := true
+	if lib, err := s.deps.Library.GetLibrary(detail.LibraryID); err == nil {
+		hideStrm = lib.Options.HideStrmURL
+		markersEnabled = lib.Options.MarkersEnabled
+	}
+	isAdmin := user != nil && user.IsAdmin
 	out := []map[string]any{}
 	for _, f := range detail.Files {
 		protocol := "File"
-		path := f.Path
+		path := filepath.Base(f.Path)
 		if f.IsStrm && strings.HasPrefix(f.StrmTarget, "http") {
 			protocol = "Http"
-			path = f.StrmTarget
+			if isAdmin || !hideStrm {
+				path = f.StrmTarget
+			}
 		}
-		// Path only ever carries the file name; the strm target URL and
-		// server directory prefixes never leave in PlaybackInfo/detail.
-		path = filepath.Base(f.Path)
 		// Duplicate subtitles (batch 5b): hidden tracks are omitted
 		// from presentation, but kept tracks retain the index they
 		// had in the full sidecar list — indexes are never
@@ -1332,7 +1344,7 @@ func (s *server) embyMediaSources(detail *library.ItemDetail, user *auth.User, t
 			"Formats":                    []string{library.ContainerOf(f.Path)},
 			"MediaStreams":               streams,
 			"Etag":                       strconv.FormatInt(f.ID, 10) + "-" + strconv.FormatInt(f.Size, 10) + "-" + strconv.FormatInt(f.Mtime, 10),
-			"Chapters":                   s.embyChapters(detail.ID, f),
+			"Chapters":                   s.embyChapters(detail.ID, f, markersEnabled),
 		}
 		if di, ok := defaultStreamIndex(streams, "Subtitle"); ok {
 			src["DefaultSubtitleStreamIndex"] = di
@@ -1384,7 +1396,8 @@ func mediaSourceName(f library.ItemFile, streams []map[string]any) string {
 }
 
 // embyChapters merges ffprobe chapters with intro/credits markers.
-func (s *server) embyChapters(itemID int64, f library.ItemFile) []map[string]any {
+// markersEnabled=false (library option) suppresses the markers.
+func (s *server) embyChapters(itemID int64, f library.ItemFile, markersEnabled bool) []map[string]any {
 	out := []map[string]any{}
 	for _, ch := range library.Chapters(f) {
 		out = append(out, map[string]any{
@@ -1392,14 +1405,16 @@ func (s *server) embyChapters(itemID int64, f library.ItemFile) []map[string]any
 			"Name":               ch.Name,
 		})
 	}
-	if markers, err := s.deps.Library.GetMarkers(itemID); err == nil {
-		for _, m := range markers {
-			switch m.Type {
-			case "intro":
-				out = append(out, map[string]any{"StartPositionTicks": m.StartTicks, "Name": "片头", "MarkerType": "IntroStart"})
-				out = append(out, map[string]any{"StartPositionTicks": m.EndTicks, "Name": "片头结束", "MarkerType": "IntroEnd"})
-			case "credits":
-				out = append(out, map[string]any{"StartPositionTicks": m.StartTicks, "Name": "片尾", "MarkerType": "CreditsStart"})
+	if markersEnabled {
+		if markers, err := s.deps.Library.GetMarkers(itemID); err == nil {
+			for _, m := range markers {
+				switch m.Type {
+				case "intro":
+					out = append(out, map[string]any{"StartPositionTicks": m.StartTicks, "Name": "片头", "MarkerType": "IntroStart"})
+					out = append(out, map[string]any{"StartPositionTicks": m.EndTicks, "Name": "片头结束", "MarkerType": "IntroEnd"})
+				case "credits":
+					out = append(out, map[string]any{"StartPositionTicks": m.StartTicks, "Name": "片尾", "MarkerType": "CreditsStart"})
+				}
 			}
 		}
 	}
@@ -1532,6 +1547,13 @@ func (s *server) embyStream(w http.ResponseWriter, r *http.Request) {
 	servePath := file.Path
 	if file.IsStrm {
 		if strings.HasPrefix(file.StrmTarget, "http") {
+			// allowStrmRelay: proxy through the server (Range
+			// passthrough) instead of 302-redirecting the client
+			// to the origin link.
+			if lib, err := s.deps.Library.GetLibrary(detail.LibraryID); err == nil && lib.Options.AllowStrmRelay {
+				s.relayStrm(w, r, file.StrmTarget, user)
+				return
+			}
 			http.Redirect(w, r, file.StrmTarget, http.StatusFound)
 			return
 		}
@@ -1556,6 +1578,36 @@ func (s *server) embyStream(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", ct)
 	}
 	http.ServeContent(maybeThrottle(w, user), r, filepath.Base(servePath), info.ModTime(), f)
+}
+
+// relayStrm proxies a strm target through the server, forwarding
+// Range/If-Range and copying the origin's status and entity headers
+// so seeking works exactly like the direct link.
+func (s *server) relayStrm(w http.ResponseWriter, r *http.Request, target string, user *auth.User) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "bad strm target"})
+		return
+	}
+	for _, h := range []string{"Range", "If-Range", "User-Agent"} {
+		if v := r.Header.Get(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "strm relay failed: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	for _, h := range []string{"Content-Type", "Content-Length", "Content-Range",
+		"Accept-Ranges", "ETag", "Last-Modified", "Content-Disposition"} {
+		if v := resp.Header.Get(h); v != "" {
+			w.Header().Set(h, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	io.Copy(maybeThrottle(w, user), resp.Body)
 }
 
 func (s *server) embySubtitle(w http.ResponseWriter, r *http.Request) {
@@ -1679,6 +1731,9 @@ func (s *server) embySessionReport(w http.ResponseWriter, r *http.Request, mode 
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "concurrent playback limit reached"})
 			return
 		}
+		s.emit(activity.TypePlaybackStart, activity.SeverityInfo, user.Name,
+			"item:"+strconv.FormatInt(itemID, 10),
+			map[string]any{"item_id": itemID, "item_name": name, "user_id": user.ID})
 		if s.deps.Notify != nil {
 			s.deps.Notify.Notify(notify.EventPlaybackStart, "开始播放", user.Name+" 正在播放 "+name)
 		}

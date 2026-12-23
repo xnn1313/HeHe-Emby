@@ -4,8 +4,11 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"hehe-emby/internal/store"
@@ -36,22 +39,39 @@ type Task struct {
 
 // Run is one execution record.
 type Run struct {
-	ID         int64  `json:"id"`
-	TaskID     int64  `json:"task_id"`
-	StartedAt  int64  `json:"started_at"`
-	FinishedAt int64  `json:"finished_at"`
-	Status     string `json:"status"` // running | done | failed
-	Message    string `json:"message"`
+	ID              int64  `json:"id"`
+	TaskID          int64  `json:"task_id"`
+	StartedAt       int64  `json:"started_at"`
+	FinishedAt      int64  `json:"finished_at"`
+	Status          string `json:"status"` // running | done | failed | cancelled
+	Message         string `json:"message"`
+	Progress        int    `json:"progress"` // 0-100
+	CancelRequested bool   `json:"cancel_requested"`
 }
 
-// Handler executes one task kind; returns a human summary.
-type Handler func(kind string, libraryID int64) (string, error)
+// Handler executes one task kind; returns a human summary. ctx is
+// cancelled by CancelRun; progress reports 0-100 (clamped, persisted).
+type Handler func(ctx context.Context, kind string, libraryID int64, progress func(int)) (string, error)
+
+// ErrAlreadyRunning is returned when a task already has a live run.
+var ErrAlreadyRunning = errors.New("task already running")
+
+// registryEntry is one live run in the task registry (batch-0
+// foundation shared by console/scrape/cover batch jobs).
+type registryEntry struct {
+	taskID   int64
+	cancel   context.CancelFunc
+	progress atomic.Int64
+}
 
 // Service is the scheduler.
 type Service struct {
 	holder  *store.Holder
 	handler Handler
 	log     *slog.Logger
+	mu      sync.Mutex
+	live    map[int64]*registryEntry // runID -> entry
+	byTask  map[int64]int64          // taskID -> runID
 }
 
 // NewService builds a scheduler.
@@ -59,7 +79,7 @@ func NewService(h *store.Holder, handler Handler, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{holder: h, handler: handler, log: log}
+	return &Service{holder: h, handler: handler, log: log, live: map[int64]*registryEntry{}, byTask: map[int64]int64{}}
 }
 
 func (s *Service) db() *store.DB { return s.holder.Get().DB }
@@ -143,16 +163,32 @@ func (s *Service) DeleteTask(id int64) error {
 
 // ListRuns returns recent runs for a task (or all when taskID=0).
 func (s *Service) ListRuns(taskID int64, limit int) ([]Run, error) {
+	return s.ListRunsFiltered(taskID, "", limit)
+}
+
+// ListRunsFiltered additionally filters by status (e.g. "running").
+func (s *Service) ListRunsFiltered(taskID int64, status string, limit int) ([]Run, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	q := `SELECT id, task_id, started_at, finished_at, status, message FROM scheduler_runs`
+	q := `SELECT id, task_id, started_at, finished_at, status, message, progress, cancel_requested FROM scheduler_runs`
 	args := []any{}
+	conds := []string{}
 	if taskID > 0 {
-		q += ` WHERE task_id = ?`
+		conds = append(conds, `task_id = ?`)
 		args = append(args, taskID)
 	}
-	q += ` ORDER BY started_at DESC LIMIT ?`
+	if status != "" {
+		conds = append(conds, `status = ?`)
+		args = append(args, status)
+	}
+	if len(conds) > 0 {
+		q += ` WHERE ` + conds[0]
+		for _, c := range conds[1:] {
+			q += ` AND ` + c
+		}
+	}
+	q += ` ORDER BY started_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.db().Query(q, args...)
 	if err != nil {
@@ -162,15 +198,45 @@ func (s *Service) ListRuns(taskID int64, limit int) ([]Run, error) {
 	out := []Run{}
 	for rows.Next() {
 		var r Run
-		if err := rows.Scan(&r.ID, &r.TaskID, &r.StartedAt, &r.FinishedAt, &r.Status, &r.Message); err != nil {
+		var cancelReq int
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.StartedAt, &r.FinishedAt, &r.Status, &r.Message, &r.Progress, &cancelReq); err != nil {
 			return nil, err
 		}
+		r.CancelRequested = cancelReq == 1
+		// Live progress wins over the persisted snapshot.
+		s.mu.Lock()
+		if e, ok := s.live[r.ID]; ok {
+			r.Progress = int(e.progress.Load())
+		}
+		s.mu.Unlock()
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
-// RunNow executes a task immediately and records the run.
+// CancelRun requests cancellation of a live run. Returns false when
+// the run is not live (already finished or unknown).
+func (s *Service) CancelRun(runID int64) bool {
+	s.mu.Lock()
+	e, ok := s.live[runID]
+	s.mu.Unlock()
+	if !ok {
+		return false
+	}
+	s.db().Exec(`UPDATE scheduler_runs SET cancel_requested = 1 WHERE id = ?`, runID)
+	e.cancel()
+	return true
+}
+
+// RunningCount reports live runs in the registry.
+func (s *Service) RunningCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.live)
+}
+
+// RunNow starts a task immediately (async) and returns the running
+// record. ErrAlreadyRunning when the same task already has a live run.
 func (s *Service) RunNow(taskID int64) (*Run, error) {
 	var t Task
 	var en int
@@ -179,23 +245,76 @@ func (s *Service) RunNow(taskID int64) (*Run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("task not found")
 	}
-	return s.run(t), nil
+	return s.start(t)
 }
 
-func (s *Service) run(t Task) *Run {
+// start registers and launches one run; shared by RunNow and tick.
+func (s *Service) start(t Task) (*Run, error) {
+	s.mu.Lock()
+	if _, busy := s.byTask[t.ID]; busy {
+		s.mu.Unlock()
+		return nil, ErrAlreadyRunning
+	}
+	// Reserve the task slot before inserting so concurrent starts lose.
+	s.byTask[t.ID] = -1
+	s.mu.Unlock()
+
 	started := time.Now().Unix()
-	runID, _ := s.db().Insert(`INSERT INTO scheduler_runs(task_id, started_at, status) VALUES (?, ?, 'running')`, t.ID, started)
-	msg, err := s.handler(t.Kind, t.LibraryID)
+	runID, err := s.db().Insert(`INSERT INTO scheduler_runs(task_id, started_at, status) VALUES (?, ?, 'running')`, t.ID, started)
+	if err != nil {
+		s.mu.Lock()
+		delete(s.byTask, t.ID)
+		s.mu.Unlock()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	entry := &registryEntry{taskID: t.ID, cancel: cancel}
+	s.mu.Lock()
+	s.live[runID] = entry
+	s.byTask[t.ID] = runID
+	s.mu.Unlock()
+
+	go s.execute(ctx, t, runID, entry, started)
+	return &Run{ID: runID, TaskID: t.ID, StartedAt: started, Status: "running"}, nil
+}
+
+func (s *Service) execute(ctx context.Context, t Task, runID int64, entry *registryEntry, started int64) {
+	progress := func(p int) {
+		if p < 0 {
+			p = 0
+		}
+		if p > 100 {
+			p = 100
+		}
+		if entry.progress.Swap(int64(p)) != int64(p) {
+			s.db().Exec(`UPDATE scheduler_runs SET progress = ? WHERE id = ?`, p, runID)
+		}
+	}
+	msg, err := s.handler(ctx, t.Kind, t.LibraryID, progress)
 	status := "done"
 	if err != nil {
-		status = "failed"
+		if ctx.Err() != nil {
+			status = "cancelled"
+		} else {
+			status = "failed"
+		}
 		msg = err.Error()
+	} else if ctx.Err() != nil {
+		status = "cancelled"
 	}
 	finished := time.Now().Unix()
-	s.db().Exec(`UPDATE scheduler_runs SET finished_at = ?, status = ?, message = ? WHERE id = ?`, finished, status, msg, runID)
+	finalProgress := int(entry.progress.Load())
+	if status == "done" {
+		finalProgress = 100
+	}
+	s.db().Exec(`UPDATE scheduler_runs SET finished_at = ?, status = ?, message = ?, progress = ? WHERE id = ?`,
+		finished, status, msg, finalProgress, runID)
 	s.db().Exec(`UPDATE scheduler_tasks SET last_run_at = ?, next_run_at = ? WHERE id = ?`, started, started+t.IntervalMinutes*60, t.ID)
+	s.mu.Lock()
+	delete(s.live, runID)
+	delete(s.byTask, t.ID)
+	s.mu.Unlock()
 	s.log.Info("scheduled task finished", "task", t.Name, "kind", t.Kind, "status", status)
-	return &Run{ID: runID, TaskID: t.ID, StartedAt: started, FinishedAt: finished, Status: status, Message: msg}
 }
 
 // Start runs the scheduling loop until ctx is done.
@@ -221,7 +340,9 @@ func (s *Service) tick() {
 	now := time.Now().Unix()
 	for _, t := range tasks {
 		if t.Enabled && t.NextRunAt > 0 && t.NextRunAt <= now {
-			s.run(t)
+			if _, err := s.start(t); err != nil && !errors.Is(err, ErrAlreadyRunning) {
+				s.log.Warn("scheduled task start failed", "task", t.Name, "err", err)
+			}
 		}
 	}
 }

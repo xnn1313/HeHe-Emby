@@ -84,20 +84,41 @@ func (s *Service) client() *Client {
 	return s.clientFor(0)
 }
 
-// clientFor builds a TMDB client, preferring the library's own scrape
-// language when set.
+// clientFor builds a TMDB client from the library's effective
+// options (batch 2): metadataLanguage (options > legacy
+// scrape_language > global tmdb_language > zh-CN), metadataCountry
+// as region, imageLanguage for artwork requests. The title language
+// is applied at apply time (see titleLanguageFor).
 func (s *Service) clientFor(libraryID int64) *Client {
 	st := s.holder.Get()
 	key, _ := st.GetSetting(SettingAPIKey)
 	lang, _ := st.GetSetting(SettingLanguage)
 	base, _ := st.GetSetting(SettingBaseURL)
 	imgBase, _ := st.GetSetting(SettingImageBase)
+	c := NewClientWithBases(key, lang, base, imgBase)
 	if libraryID > 0 {
-		if lib, err := s.lib.GetLibrary(libraryID); err == nil && lib.ScrapeLanguage != "" {
-			lang = lib.ScrapeLanguage
+		if lib, err := s.lib.GetLibrary(libraryID); err == nil {
+			eff := lib.EffectiveOptions
+			c.language = eff.MetadataLanguage
+			c.region = eff.MetadataCountry
+			c.imageLanguage = eff.ImageLanguage
 		}
 	}
-	return NewClientWithBases(key, lang, base, imgBase)
+	return c
+}
+
+// titleLanguageFor returns the library's effective title language
+// when it differs from the metadata language ("" = same, no extra
+// fetch needed).
+func (s *Service) titleLanguageFor(libraryID int64, c *Client) string {
+	lib, err := s.lib.GetLibrary(libraryID)
+	if err != nil {
+		return ""
+	}
+	if tl := lib.EffectiveOptions.TitleLanguage; tl != "" && tl != c.language {
+		return tl
+	}
+	return ""
 }
 
 // Result summarizes one item scrape.
@@ -165,6 +186,15 @@ func (s *Service) ScrapeItem(itemID int64, force bool) (*Result, error) {
 			if detail.TmdbID != "" && s.lib.SeriesHasUnscrapedEpisodes(detail.ID) {
 				res, err = s.backfillEpisodes(c, detail)
 				break
+			}
+			// retryExternalEpisodeTitles: re-fetch titles for
+			// episodes stuck with generic "Episode N" names even
+			// though the series is already matched.
+			if detail.TmdbID != "" && s.retryEpisodeTitlesEnabled(detail.LibraryID) {
+				if n := s.genericTitleEpisodes(detail); n > 0 {
+					res, err = s.retryEpisodeTitles(c, detail)
+					break
+				}
 			}
 			return &Result{Matched: detail.TmdbID != "", Name: detail.Name, TmdbID: detail.TmdbID}, nil
 		}
@@ -284,6 +314,11 @@ func (s *Service) scrapeMovie(c *Client, detail *library.ItemDetail, force bool,
 	if err != nil {
 		return nil, err
 	}
+	if tl := s.titleLanguageFor(detail.LibraryID, c); tl != "" {
+		if td, err := c.withLanguage(tl).MovieDetails(tmdbID); err == nil && td.Title != "" {
+			md.Title = td.Title
+		}
+	}
 	poster, backdrop := s.preferTextless(c, "movie", tmdbID, md.PosterPath, md.BackdropPath)
 	data := library.ScrapeData{
 		Name:         md.Title,
@@ -327,6 +362,11 @@ func (s *Service) scrapeSeries(c *Client, detail *library.ItemDetail, force bool
 	td, err := c.TVDetails(tmdbID)
 	if err != nil {
 		return nil, err
+	}
+	if tl := s.titleLanguageFor(detail.LibraryID, c); tl != "" {
+		if xd, err := c.withLanguage(tl).TVDetails(tmdbID); err == nil && xd.Name != "" {
+			td.Name = xd.Name
+		}
 	}
 	poster, backdrop := s.preferTextless(c, "tv", tmdbID, td.PosterPath, td.BackdropPath)
 	data := library.ScrapeData{
@@ -445,6 +485,83 @@ func (s *Service) backfillEpisodes(c *Client, detail *library.ItemDetail) (*Resu
 		s.lib.ClearScrapeBackoff(detail.ID)
 	}
 	s.log.Info("episode backfill", "series", detail.ID, "updated", updated, "missing", missing)
+	return &Result{Matched: true, Name: detail.Name, TmdbID: detail.TmdbID, EpisodesBackfilled: updated}, nil
+}
+
+// retryEpisodeTitlesEnabled reports the library's
+// retryExternalEpisodeTitles option.
+func (s *Service) retryEpisodeTitlesEnabled(libraryID int64) bool {
+	lib, err := s.lib.GetLibrary(libraryID)
+	return err == nil && lib.Options.RetryExternalEpisodeTitles
+}
+
+// genericTitleEpisodes counts episodes whose name is still the
+// scan-time generic "Episode N" placeholder.
+func (s *Service) genericTitleEpisodes(detail *library.ItemDetail) int {
+	n := 0
+	for _, season := range detail.Children {
+		sd, err := s.lib.GetItem(season.ID, 0)
+		if err != nil {
+			continue
+		}
+		for _, ep := range sd.Children {
+			if ep.Name == fmt.Sprintf("Episode %d", ep.EpisodeNumber) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// retryEpisodeTitles re-fetches season data and applies episode
+// metadata to generic-titled episodes only, at most 15 per run
+// (the option's preview bound).
+func (s *Service) retryEpisodeTitles(c *Client, detail *library.ItemDetail) (*Result, error) {
+	tmdbID, _ := strconv.Atoi(detail.TmdbID)
+	updated := 0
+	for _, season := range detail.Children {
+		if updated >= 15 {
+			break
+		}
+		sd0, err := s.lib.GetItem(season.ID, 0)
+		if err != nil {
+			continue
+		}
+		pending := false
+		for _, ep := range sd0.Children {
+			if ep.Name == fmt.Sprintf("Episode %d", ep.EpisodeNumber) {
+				pending = true
+				break
+			}
+		}
+		if !pending {
+			continue
+		}
+		sd, err := c.SeasonDetails(tmdbID, season.SeasonNumber)
+		if err != nil {
+			return nil, err
+		}
+		byNum := map[int]Episode{}
+		for _, ep := range sd.Episodes {
+			byNum[ep.EpisodeNumber] = ep
+		}
+		for _, epItem := range sd0.Children {
+			if updated >= 15 {
+				break
+			}
+			if epItem.Name != fmt.Sprintf("Episode %d", epItem.EpisodeNumber) {
+				continue
+			}
+			ep, ok := byNum[epItem.EpisodeNumber]
+			if !ok || ep.Name == "" {
+				continue
+			}
+			s.lib.UpdateEpisodeMeta(epItem.ID, ep.Name, ep.Overview, ep.AirDate)
+			s.writeBackItem(epItem.ID, detail.LibraryID)
+			updated++
+		}
+	}
+	s.log.Info("episode title retry", "series", detail.ID, "updated", updated)
 	return &Result{Matched: true, Name: detail.Name, TmdbID: detail.TmdbID, EpisodesBackfilled: updated}, nil
 }
 

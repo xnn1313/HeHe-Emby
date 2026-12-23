@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -25,13 +26,20 @@ type foundFile struct {
 
 // ScanLibrary runs a full incremental scan of one library.
 func (s *Service) ScanLibrary(libraryID int64) (*Scan, error) {
-	return s.scan(libraryID, "")
+	return s.scan(libraryID, "", nil)
+}
+
+// ScanLibraryWithOverrides is ScanLibrary with one-scan option
+// overrides (strictScan/scanRepair/preserveStrmMediaInfo); overrides
+// apply to this run only and are never persisted.
+func (s *Service) ScanLibraryWithOverrides(libraryID int64, ov *ScanOverrides) (*Scan, error) {
+	return s.scan(libraryID, "", ov)
 }
 
 // ScanLibraryPath scans only one directory inside a library (scan-notify
 // path). Removals are computed only within that directory.
 func (s *Service) ScanLibraryPath(libraryID int64, dir string) (*Scan, error) {
-	return s.scan(libraryID, filepath.Clean(dir))
+	return s.scan(libraryID, filepath.Clean(dir), nil)
 }
 
 // executor is the statement surface shared by *store.DB and *store.Tx.
@@ -43,21 +51,31 @@ type executor interface {
 	Insert(query string, args ...any) (int64, error)
 }
 
-func (s *Service) scan(libraryID int64, scopeDir string) (*Scan, error) {
+func (s *Service) scan(libraryID int64, scopeDir string, ov *ScanOverrides) (*Scan, error) {
 	lib, err := s.GetLibrary(libraryID)
 	if err != nil {
 		return nil, err
 	}
+	// One-scan overrides ride on the library copy; downstream scan
+	// code reads lib.Options, so nothing persists.
+	lib.Options = lib.Options.Apply(ov)
 	started := time.Now().Unix()
 	scanID, err := s.db().Insert(`INSERT INTO scans(library_id, started_at, status) VALUES (?, ?, 'running')`, libraryID, started)
 	if err != nil {
 		return nil, err
 	}
 	scan := &Scan{ID: scanID, LibraryID: libraryID, StartedAt: started, Status: "running"}
+	if runID, err := s.db().Insert(`INSERT INTO scan_runs(library_id, started_at, status) VALUES (?, ?, 'running')`,
+		libraryID, started); err == nil {
+		scan.runID = runID
+	}
 	fail := func(err error) (*Scan, error) {
 		scan.Status = "failed"
 		scan.Message = err.Error()
 		scan.Added, scan.Updated, scan.Removed = 0, 0, 0
+		if scan.Errors == 0 {
+			scan.Errors = 1
+		}
 		scan.FinishedAt = time.Now().Unix()
 		s.finishScan(scan)
 		return scan, err
@@ -141,14 +159,31 @@ func (s *Service) applyScan(tx executor, lib *Library, scopeDir string, found []
 		return err
 	}
 
+	// Walk problems count as scan errors (scan_runs.errors).
+	scan.Errors += len(unreachable) + len(walkErrs)
+
+	// Parallel file preparation (fingerprints, strm targets, sidecar
+	// mediainfo) bounded by options.scanConcurrency; the DB apply
+	// below stays serial inside the transaction.
+	prep := s.prepareFiles(lib, found, existing)
+
 	// Group files into titles and upsert items and files.
 	foundPaths := map[string]bool{}
 	for _, g := range groupFiles(lib, found) {
-		if err := s.upsertGroup(tx, lib, g, existing, scan); err != nil {
+		if err := s.upsertGroup(tx, lib, g, existing, scan, prep); err != nil {
 			return err
 		}
 		for _, f := range g.files {
 			foundPaths[f.path] = true
+		}
+	}
+
+	// scanRepair: stored mediainfo that no longer parses is retried
+	// from its sidecar, else cleared so the file re-enters the probe
+	// queue (non-strm) instead of serving broken stream data forever.
+	if lib.Options.ScanRepair {
+		if err := s.repairStoredMediainfo(tx, lib, scopeDir, scan); err != nil {
+			return err
 		}
 	}
 
@@ -280,8 +315,20 @@ func (w *walker) walk(dir string) {
 }
 
 func (s *Service) finishScan(scan *Scan) {
+	if scan.repaired > 0 {
+		note := fmt.Sprintf("scanRepair: %d repaired", scan.repaired)
+		if scan.Message != "" {
+			scan.Message += "; " + note
+		} else {
+			scan.Message = note
+		}
+	}
 	s.db().Exec(`UPDATE scans SET finished_at = ?, status = ?, added = ?, updated = ?, removed = ?, message = ? WHERE id = ?`,
 		scan.FinishedAt, scan.Status, scan.Added, scan.Updated, scan.Removed, scan.Message, scan.ID)
+	if scan.runID > 0 {
+		s.db().Exec(`UPDATE scan_runs SET finished_at = ?, added = ?, updated = ?, deleted = ?, errors = ?, status = ? WHERE id = ?`,
+			scan.FinishedAt, scan.Added, scan.Updated, scan.Removed, scan.Errors, scan.Status, scan.runID)
+	}
 }
 
 func (s *Service) cleanupEmptyItems(exec executor, libraryID int64) error {
@@ -470,18 +517,18 @@ func bdmvTitleDir(f foundFile) string {
 	return ""
 }
 
-func (s *Service) upsertGroup(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
+func (s *Service) upsertGroup(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan, prep map[string]*filePrep) error {
 	if g.kind == "series" {
-		return s.upsertSeries(exec, lib, g, existing, scan)
+		return s.upsertSeries(exec, lib, g, existing, scan, prep)
 	}
-	return s.upsertMovie(exec, lib, g, existing, scan)
+	return s.upsertMovie(exec, lib, g, existing, scan, prep)
 }
 
 var genericFileTitles = map[string]bool{
 	"movie": true, "video": true, "index": true, "film": true, "main": true,
 }
 
-func (s *Service) upsertMovie(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
+func (s *Service) upsertMovie(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan, prep map[string]*filePrep) error {
 	first := g.files[0]
 	isLoose := g.key == first.path
 	dir := filepath.Dir(first.path)
@@ -510,10 +557,10 @@ func (s *Service) upsertMovie(exec executor, lib *Library, g fileGroup, existing
 	}
 
 	// NFO: <dir>/movie.nfo or <basename>.nfo
-	nfo := ParseNFO(filepath.Join(nfoDir, "movie.nfo"))
+	nfo := s.parseNFOForScan(lib, filepath.Join(nfoDir, "movie.nfo"), scan)
 	if nfo == nil {
 		base := strings.TrimSuffix(first.path, filepath.Ext(first.path))
-		nfo = ParseNFO(base + ".nfo")
+		nfo = s.parseNFOForScan(lib, base+".nfo", scan)
 	}
 	it := &Item{LibraryID: lib.ID, Type: "movie", Name: title, Year: year, Path: g.key,
 		SeasonNumber: -1, EpisodeNumber: -1}
@@ -533,17 +580,17 @@ func (s *Service) upsertMovie(exec executor, lib *Library, g fileGroup, existing
 		return err
 	}
 	for _, f := range g.files {
-		if err := s.upsertFile(exec, itemID, f, existing, scan); err != nil {
+		if err := s.upsertFile(exec, lib, itemID, f, existing, scan, prep[f.path]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Service) upsertSeries(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan) error {
+func (s *Service) upsertSeries(exec executor, lib *Library, g fileGroup, existing map[string]ItemFile, scan *Scan, prep map[string]*filePrep) error {
 	showDir := g.key
 	title, year := CleanTitle(filepath.Base(showDir))
-	nfo := ParseNFO(filepath.Join(showDir, "tvshow.nfo"))
+	nfo := s.parseNFOForScan(lib, filepath.Join(showDir, "tvshow.nfo"), scan)
 	show := &Item{LibraryID: lib.ID, Type: "series", Name: title, Year: year, Path: showDir,
 		SeasonNumber: -1, EpisodeNumber: -1}
 	applyNFO(show, nfo)
@@ -596,7 +643,7 @@ func (s *Service) upsertSeries(exec executor, lib *Library, g fileGroup, existin
 		// an NFO-corrected episode lands in the right season item instead
 		// of being reparented after grouping (which merged wrongly).
 		base := strings.TrimSuffix(f.path, filepath.Ext(f.path))
-		epNFO := ParseNFO(base + ".nfo")
+		epNFO := s.parseNFOForScan(lib, base+".nfo", scan)
 		if epNFO != nil {
 			if epNFO.Season >= 0 {
 				season = epNFO.Season
@@ -676,7 +723,7 @@ func (s *Service) upsertSeries(exec executor, lib *Library, g fileGroup, existin
 			return err
 		}
 		for _, f := range files {
-			if err := s.upsertFile(exec, epID, f, existing, scan); err != nil {
+			if err := s.upsertFile(exec, lib, epID, f, existing, scan, prep[f.path]); err != nil {
 				return err
 			}
 		}
@@ -917,11 +964,114 @@ func nullID(id int64) any {
 	return id
 }
 
+// filePrep is the per-file scan preparation done in parallel before
+// the serial DB apply: fingerprint, strm target and sidecar mediainfo.
+type filePrep struct {
+	fingerprint    string
+	target         string
+	mediainfo      string
+	bitrate        int64
+	sidecarInvalid bool // sibling -mediainfo.json exists but is not valid JSON
+}
+
+// prepareFiles fingerprints every found file and reads sidecar
+// mediainfo for new/changed ones, bounded by the library's effective
+// scanConcurrency semaphore. Results are keyed by path; ordering of
+// the apply phase is unaffected, so scans stay deterministic.
+func (s *Service) prepareFiles(lib *Library, found []foundFile, existing map[string]ItemFile) map[string]*filePrep {
+	opts := lib.Options
+	conc := lib.EffectiveOptions.ScanConcurrency
+	if conc < 1 {
+		conc = DefaultScanConcurrency
+	}
+	if conc > 64 {
+		conc = 64
+	}
+	prep := make(map[string]*filePrep, len(found))
+	var mu sync.Mutex
+	run := func(jobs []foundFile, fn func(f foundFile, p *filePrep)) {
+		sem := make(chan struct{}, conc)
+		var wg sync.WaitGroup
+		for _, f := range jobs {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(f foundFile) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if s.scanPrepHook != nil {
+					s.scanPrepHook()
+				}
+				mu.Lock()
+				p := prep[f.path]
+				if p == nil {
+					p = &filePrep{}
+					prep[f.path] = p
+				}
+				mu.Unlock()
+				fn(f, p)
+			}(f)
+		}
+		wg.Wait()
+	}
+	// Phase 1: fingerprints + strm targets for everything.
+	run(found, func(f foundFile, p *filePrep) {
+		isStrm := strings.EqualFold(filepath.Ext(f.path), ".strm")
+		p.fingerprint, p.target = fileFingerprint(f.path, isStrm, opts)
+	})
+	// Phase 2: sidecar mediainfo only where the file is new/changed
+	// (unchanged files keep their stored mediainfo untouched).
+	var changed []foundFile
+	for _, f := range found {
+		old, known := existing[f.path]
+		if !known || old.Size != f.size || old.Mtime != f.mtime ||
+			old.ContentHash != prep[f.path].fingerprint {
+			changed = append(changed, f)
+		}
+	}
+	run(changed, func(f foundFile, p *filePrep) {
+		isStrm := strings.EqualFold(filepath.Ext(f.path), ".strm")
+		p.mediainfo, p.bitrate, p.sidecarInvalid = readSidecarMediainfo(f, isStrm, opts)
+	})
+	return prep
+}
+
+// readSidecarMediainfo loads the sibling -mediainfo.json for a file.
+// For .strm files the sidecar is adopted too (115 layouts ship one),
+// except under strictScan, where the sidecar's mtime must be strictly
+// newer than the .strm's or it is distrusted and dropped (the stored
+// mediainfo is then cleared; strm files are not ffprobe-queued).
+// Invalid-JSON sidecars are flagged; they are only adopted verbatim
+// for non-strm files outside scanRepair (legacy behavior).
+func readSidecarMediainfo(f foundFile, isStrm bool, opts LibraryOptions) (string, int64, bool) {
+	base := strings.TrimSuffix(f.path, filepath.Ext(f.path))
+	sidecar := base + "-mediainfo.json"
+	info, err := os.Stat(sidecar)
+	if err != nil || info.IsDir() {
+		return "", 0, false
+	}
+	if isStrm && opts.StrictScan && info.ModTime().Unix() <= f.mtime {
+		return "", 0, false // stale sidecar: strictly-newer required
+	}
+	data, err := os.ReadFile(sidecar)
+	if err != nil {
+		return "", 0, false
+	}
+	if !json.Valid(data) {
+		if isStrm || opts.ScanRepair {
+			return "", 0, true
+		}
+		return string(data), 0, true
+	}
+	clean, _ := SanitizeMediainfoJSON(string(data))
+	return clean, extractBitrate(data), false
+}
+
 // upsertFile inserts/updates one file row, skipping truly unchanged
 // files. Staleness is size+mtime plus a content fingerprint:
 //   - .strm: sha256 of the file content. A refreshed 115 direct link
 //     often keeps the same length and tools preserve mtime, so
-//     size+mtime alone would keep the dead link forever.
+//     size+mtime alone would keep the dead link forever. A sibling
+//     -mediainfo.json stat rides along when present.
 //   - other files: sibling -mediainfo.json size+mtime, so a changed
 //     sidecar is re-read even when the video itself is untouched.
 //
@@ -929,20 +1079,37 @@ func nullID(id int64) any {
 // size is unchanged (touch-only, or the sidecar was deleted), existing
 // ffprobe/sidecar mediainfo is kept instead of being cleared; when the
 // size changed, mediainfo is cleared so the file re-enters
-// FilesNeedingProbe. Unchanged files are not re-probed or re-read
-// beyond the fingerprint stat/hash above.
-func (s *Service) upsertFile(exec executor, itemID int64, f foundFile, existing map[string]ItemFile, scan *Scan) error {
+// FilesNeedingProbe. For .strm files, preserveStrmMediaInfo keeps the
+// stored mediainfo when only the target link changed. Unchanged files
+// are not re-probed or re-read beyond the fingerprint stat/hash above.
+func (s *Service) upsertFile(exec executor, lib *Library, itemID int64, f foundFile, existing map[string]ItemFile, scan *Scan, prep *filePrep) error {
+	opts := lib.Options
 	isStrm := strings.EqualFold(filepath.Ext(f.path), ".strm")
-	fingerprint, target := fileFingerprint(f.path, isStrm)
+	if prep == nil {
+		prep = &filePrep{}
+		prep.fingerprint, prep.target = fileFingerprint(f.path, isStrm, opts)
+		prep.mediainfo, prep.bitrate, prep.sidecarInvalid = readSidecarMediainfo(f, isStrm, opts)
+	}
+	fingerprint, target := prep.fingerprint, prep.target
 	old, known := existing[f.path]
 	if known && old.Size == f.size && old.Mtime == f.mtime && old.ItemID == itemID && old.ContentHash == fingerprint {
 		return nil // unchanged
 	}
-	mediainfo, bitrate := "", int64(0)
-	if !isStrm {
-		mediainfo, bitrate = readMediainfo(f.path)
+	mediainfo, bitrate := prep.mediainfo, prep.bitrate
+	if opts.ScanRepair && prep.sidecarInvalid {
+		scan.Errors++
+		scan.repaired++ // broken sidecar dropped; stored copy cleared below
 	}
-	preserve := known && !isStrm && mediainfo == "" && old.HasMediainfo && old.Size == f.size
+	preserve := false
+	if known && mediainfo == "" && old.HasMediainfo {
+		switch {
+		case !isStrm && old.Size == f.size:
+			preserve = true
+		case isStrm && opts.PreserveStrmMediaInfo && old.StrmTarget != target:
+			// Link refreshed, stream unchanged: keep stream info.
+			preserve = true
+		}
+	}
 	_, err := exec.Exec(`INSERT INTO item_files(item_id, path, size, mtime, is_strm, strm_target, mediainfo_json, bitrate, content_hash)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET item_id = excluded.item_id, size = excluded.size, mtime = excluded.mtime,
@@ -966,27 +1133,124 @@ func (s *Service) upsertFile(exec executor, itemID int64, f foundFile, existing 
 // fileFingerprint returns the staleness fingerprint for a file and, for
 // .strm, its current target (first line). Unreadable .strm content
 // yields an empty fingerprint/target; the size/mtime check still applies
-// and a later readable scan refreshes it.
-func fileFingerprint(path string, isStrm bool) (fingerprint, strmTarget string) {
+// and a later readable scan refreshes it. Option markers (|strict,
+// |repair) are appended only when those options are on, so toggling
+// them forces one re-evaluation round while default scans keep the
+// historical fingerprint format (zero-rescan upgrade).
+func fileFingerprint(path string, isStrm bool, opts LibraryOptions) (fingerprint, strmTarget string) {
+	markers := ""
+	if opts.StrictScan {
+		markers += "|strict"
+	}
+	if opts.ScanRepair {
+		markers += "|repair"
+	}
+	base := strings.TrimSuffix(path, filepath.Ext(path))
+	sidecarStat := ""
+	if info, err := os.Stat(base + "-mediainfo.json"); err == nil && !info.IsDir() {
+		sidecarStat = fmt.Sprintf("mi:%d:%d", info.Size(), info.ModTime().UnixNano())
+	}
 	if isStrm {
 		// A .strm is a text pointer; cap the read so a misnamed large
 		// file is fingerprinted by stat instead of hashed whole.
 		if info, err := os.Stat(path); err == nil && info.Size() > 1<<20 {
-			return fmt.Sprintf("strm-big:%d:%d", info.Size(), info.ModTime().UnixNano()), ""
+			fp := fmt.Sprintf("strm-big:%d:%d", info.Size(), info.ModTime().UnixNano())
+			if sidecarStat != "" {
+				fp += "|" + sidecarStat
+			}
+			return fp + markers, ""
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", ""
+			return markers, ""
 		}
 		sum := sha256.Sum256(data)
-		return "strm:" + hex.EncodeToString(sum[:]),
+		fp := "strm:" + hex.EncodeToString(sum[:])
+		if sidecarStat != "" {
+			fp += "|" + sidecarStat
+		}
+		return fp + markers,
 			strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
 	}
-	base := strings.TrimSuffix(path, filepath.Ext(path))
-	if info, err := os.Stat(base + "-mediainfo.json"); err == nil && !info.IsDir() {
-		return fmt.Sprintf("mi:%d:%d", info.Size(), info.ModTime().UnixNano()), ""
+	return sidecarStat + markers, ""
+}
+
+// repairStoredMediainfo is the scanRepair pass over stored mediainfo:
+// rows whose JSON no longer parses are retried from their sidecar;
+// when the sidecar cannot provide valid JSON either, the stored copy
+// is cleared (bitrate too) so non-strm files re-enter the probe queue.
+func (s *Service) repairStoredMediainfo(tx executor, lib *Library, scopeDir string, scan *Scan) error {
+	rows, err := tx.Query(`SELECT f.id, f.path, f.is_strm, f.mediainfo_json
+		FROM item_files f JOIN items i ON i.id = f.item_id
+		WHERE i.library_id = ? AND f.mediainfo_json <> ''`, lib.ID)
+	if err != nil {
+		return err
 	}
-	return "", ""
+	type broken struct {
+		id     int64
+		path   string
+		isStrm bool
+	}
+	var bad []broken
+	for rows.Next() {
+		var id int64
+		var path, raw string
+		var isStrm int
+		if err := rows.Scan(&id, &path, &isStrm, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if scopeDir != "" && path != scopeDir && !strings.HasPrefix(path, scopeDir+string(filepath.Separator)) {
+			continue
+		}
+		if !json.Valid([]byte(raw)) {
+			bad = append(bad, broken{id, path, isStrm == 1})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, b := range bad {
+		scan.Errors++
+		mediainfo, bitrate := "", int64(0)
+		if mi, br, invalid := readSidecarMediainfo(foundFile{path: b.path}, b.isStrm, lib.Options); !invalid {
+			mediainfo, bitrate = mi, br
+		}
+		if _, err := tx.Exec(`UPDATE item_files SET mediainfo_json = ?, bitrate = ? WHERE id = ?`,
+			mediainfo, bitrate, b.id); err != nil {
+			return err
+		}
+		scan.repaired++
+		scan.Updated++
+	}
+	return nil
+}
+
+// parseNFOForScan parses an NFO during scan. Outside scanRepair this
+// is exactly ParseNFO (missing/unparsable -> nil, silent). With
+// scanRepair, an existing-but-unparsable NFO is retried with lenient
+// sanitization (BOM / invalid XML chars / bare ampersands); on
+// success the repaired document replaces the broken file (normal
+// mode only — readonly libraries are never written to) and the fix
+// is counted; on failure the error is counted in scan.Errors.
+func (s *Service) parseNFOForScan(lib *Library, path string, scan *Scan) *NFO {
+	if !lib.Options.ScanRepair {
+		return ParseNFO(path)
+	}
+	nfo, repaired, err := ParseNFORepair(path)
+	if err != nil {
+		scan.Errors++
+		return nil
+	}
+	if repaired != nil {
+		scan.repaired++
+		if lib.Mode == "normal" {
+			// Replace the broken file with the sanitized document.
+			os.WriteFile(path, repaired, 0o644)
+		}
+	}
+	return nfo
 }
 
 func boolInt(b bool) int {

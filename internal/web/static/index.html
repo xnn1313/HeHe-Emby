@@ -160,7 +160,7 @@ video{width:100%;background:#000;border-radius:var(--r-sm)}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px}
 .form-grid .full{grid-column:1/-1}
 .switch{position:relative;width:46px;height:27px;flex:none;cursor:pointer;display:inline-block}
-.switch input{display:none}
+.switch input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0}
 .switch .track{position:absolute;inset:0;background:var(--line2);border-radius:99px;transition:background .15s}
 .switch .thumb{position:absolute;top:3px;left:3px;width:21px;height:21px;border-radius:50%;background:#fff;transition:left .16s var(--ease);box-shadow:0 1px 3px rgba(0,0,0,.2)}
 .switch input:checked~.track{background:var(--blue)}
@@ -193,6 +193,52 @@ video{width:100%;background:#000;border-radius:var(--r-sm)}
   #tabbar button.active{color:var(--blue);font-weight:650}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+/* batch1: hero / thumb view / activity */
+.hero{position:relative;border-radius:var(--r);overflow:hidden;margin-bottom:20px;background:#16233a;color:#fff;min-height:220px;box-shadow:var(--shadow)}
+.hero img.bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.75}
+.hero .shade{position:absolute;inset:0;background:linear-gradient(90deg,rgba(10,18,34,.82),rgba(10,18,34,.25) 65%)}
+.hero .body{position:relative;padding:30px;max-width:640px}
+.hero h2{font-size:30px;line-height:1.2}
+.hero p{color:rgba(255,255,255,.82);margin:10px 0 16px;font-size:14px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hero .dots{position:absolute;right:18px;bottom:14px;display:flex;gap:6px}
+.hero .dots button{width:22px;height:5px;border-radius:99px;border:0;background:rgba(255,255,255,.4);padding:0}
+.hero .dots button.on{background:#fff}
+.grid-thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:18px 16px}
+.thumb-card{cursor:pointer;background:none;border:0;text-align:left;padding:0;min-width:0}
+.thumb-card .art{aspect-ratio:16/9;border-radius:11px;position:relative;overflow:hidden;box-shadow:var(--shadow);background:var(--skeleton)}
+.thumb-card .art img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb-card .art .fallback{position:absolute;inset:0;display:flex;align-items:flex-end;padding:12px;background:linear-gradient(160deg,#3d5a80,#16233a 65%);color:rgba(255,255,255,.95);font-weight:700}
+.thumb-card .name{font-size:14px;font-weight:600;margin-top:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb-card .sub{font-size:12.5px;color:var(--ink3)}
+.view-toggle{display:inline-flex;border:1px solid var(--line2);border-radius:var(--r-sm);overflow:hidden}
+.view-toggle button{height:42px;padding:0 14px;background:var(--card);border:0;color:var(--ink2);font-size:13.5px}
+.view-toggle button.on{background:var(--blue-soft);color:var(--blue);font-weight:650}
+.act-row{display:flex;gap:10px;align-items:baseline;padding:7px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+.act-row:last-child{border-bottom:0}
+@media(max-width:900px){.hero{min-height:180px}.hero .body{padding:20px}.hero h2{font-size:22px}}
+/* batch2: library options / cover / scan dialog */
+.dlg-tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:14px 0 6px;flex-wrap:wrap}
+.dlg-tab{border:0;background:none;padding:9px 14px;font-size:14.5px;color:var(--ink2);border-bottom:2px solid transparent;margin-bottom:-1px;border-radius:8px 8px 0 0}
+.dlg-tab:hover{color:var(--ink);background:var(--bg)}
+.dlg-tab.on{color:var(--blue);font-weight:650;border-bottom-color:var(--blue)}
+.dlg-tab:focus-visible,.opt-group>summary:focus-visible,.switch input:focus-visible~.track{outline:2px solid var(--blue);outline-offset:2px}
+.opt-group{border:1px solid var(--line);border-radius:var(--r-sm);margin-top:12px;background:var(--card)}
+.opt-group>summary{cursor:pointer;padding:12px 14px;font-weight:650;font-size:14.5px;list-style:none;display:flex;align-items:center;gap:8px}
+.opt-group>summary::-webkit-details-marker{display:none}
+.opt-group>summary::after{content:"";margin-left:auto;width:8px;height:8px;flex:none;border-right:2px solid var(--ink3);border-bottom:2px solid var(--ink3);transform:rotate(45deg);transition:transform .15s}
+.opt-group[open]>summary::after{transform:rotate(225deg)}
+.opt-group .opt-body{padding:2px 14px 14px;border-top:1px solid var(--line)}
+.opt-field{margin-top:12px;min-width:0}
+.opt-field label{margin:0 0 5px;font-size:13.5px;color:var(--ink);font-weight:600}
+.opt-head{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.opt-head label{margin:0}
+.opt-help{font-size:12px;color:var(--ink3);margin-top:4px;line-height:1.5}
+.warn-note{background:var(--warn-soft);color:var(--warn);border-radius:var(--r-sm);padding:10px 12px;font-size:13px;margin-top:10px;line-height:1.55}
+.scan-runs-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.scan-runs-wrap table{min-width:540px}
+.cover-prev{max-width:100%;width:100%;max-height:320px;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:var(--input-soft);display:block}
+#toast{white-space:normal;text-align:center;line-height:1.45}
+@media(max-width:900px){.dlg-tab{padding:9px 10px;flex:1}.opt-head{align-items:flex-start}#modal{padding:18px 16px}}
 </style>
 </head>
 <body>
@@ -252,8 +298,8 @@ function imgURL(path){return path+(path.includes('?')?'&':'?')+'api_key='+encode
 function itemImg(id,type,w){return imgURL('/api/items/'+id+'/images/'+type+'?maxWidth='+(w||400))}
 function fmtTime(ts){return ts?new Date(ts*1000).toLocaleString():'-'}
 function fmtSize(n){if(!n)return '0 B';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++}return n.toFixed(1)+' '+u[i]}
-function openModal(html){$('#modal').innerHTML=html;$('#modal-wrap').classList.add('open')}
-function closeModal(){$('#modal-wrap').classList.remove('open')}
+function openModal(html){const m=$('#modal');m.style.maxWidth='';m.innerHTML=html;$('#modal-wrap').classList.add('open')}
+function closeModal(){$('#modal-wrap').classList.remove('open');$('#modal').style.maxWidth=''}
 $('#modal-wrap').addEventListener('click',e=>{if(e.target.id==='modal-wrap')closeModal()});
 function confirmDlg(title,body,onOk){
   openModal(`<h3 style="margin-top:0">${esc(title)}</h3><p class="muted small">${esc(body)}</p>
@@ -344,6 +390,7 @@ function renderShell(parts,query){
       <div class="nav-group"><div class="nav-title">浏览</div>
         ${navItem('/','home','首页',page==='home')}
         ${navItem('/libraries','grid','媒体库',active('libraries'))}
+        ${navItem('/favorites','heart','收藏',page==='favorites')}
         ${navItem('/search','search','搜索',page==='search')}
         ${navItem('/profile','user','我的',page==='profile')}
       </div>
@@ -380,6 +427,7 @@ function renderShell(parts,query){
   <nav id="tabbar" aria-label="底部导航">
     <button class="${page==='home'?'active':''}" onclick="nav('/')">${ico('home')}首页</button>
     <button class="${active('libraries')?'active':''}" onclick="nav('/libraries')">${ico('grid')}媒体库</button>
+    <button class="${page==='favorites'?'active':''}" onclick="nav('/favorites')">${ico('heart')}收藏</button>
     <button class="${page==='search'?'active':''}" onclick="nav('/search')">${ico('search')}搜索</button>
     <button class="${page==='profile'?'active':''}" onclick="nav('/profile')">${ico('user')}我的</button>
     ${isAdmin?`<button class="${page==='admin'?'active':''}" onclick="nav('/admin/dashboard')">${ico('gauge')}管理</button>`:''}
@@ -394,6 +442,7 @@ function renderShell(parts,query){
   else if(page==='library')pageLibrary(c,parts[1],query);
   else if(page==='item')pageItem(c,parts[1]);
   else if(page==='person')pagePerson(c,parts[1]);
+  else if(page==='favorites')pageFavorites(c,query);
   else if(page==='search')pageSearch(c,query.get('q')||'');
   else if(page==='profile')pageProfile(c);
   else if(page==='admin')pageAdmin(c,parts[1]||'dashboard');
@@ -445,14 +494,73 @@ async function savePrefs(){
   }catch(e){toast(e.message)}
 }
 // ---------- browse pages ----------
+function dtoCard(it){
+  return {id:it.Id,name:it.Name,year:it.ProductionYear,rating:it.CommunityRating,
+    type:it.Type==='Movie'?'movie':'series',
+    sub:(it.SeriesName?it.SeriesName+' ':'')+((it.ParentIndexNumber&&it.IndexNumber)?('S'+String(it.ParentIndexNumber).padStart(2,'0')+'E'+String(it.IndexNumber).padStart(2,'0')):''),
+    user_data:{position_ticks:it.UserData?it.UserData.PlaybackPositionTicks:0,played:it.UserData?it.UserData.Played:false}};
+}
+function thumbCard(it){
+  return `<button class="thumb-card" onclick="nav('/item/${it.id}')" aria-label="查看《${esc(it.name)}》详情">
+    <span class="art" style="display:block"><span class="fallback">${esc(it.name)}</span><img loading="lazy" alt="" src="${itemImg(it.id,'Backdrop',480)}" onerror="this.src='${itemImg(it.id,'Primary',480)}';this.onerror=()=>this.remove()"></span>
+    <span class="name" style="display:block">${esc(it.name)}</span>
+    <span class="sub" style="display:block">${it.year||''}${it.rating?' · '+Number(it.rating).toFixed(1)+' 分':''}</span></button>`;
+}
+function personCard(p){
+  return `<button class="person-card" onclick="nav('/person/${p.id}')" aria-label="查看 ${esc(p.name)}">
+    ${p.has_image?`<img src="${imgURL('/api/people/'+p.id+'/image?maxWidth=204')}" alt="" onerror="this.outerHTML='<span class=\'face\'>${esc((p.name||'?').slice(0,1))}</span>'">`:`<span class="face">${esc((p.name||'?').slice(0,1))}</span>`}
+    <span class="n" style="display:block">${esc(p.name)}</span><span class="c" style="display:block">${esc(p.character||p.role||'')}</span></button>`;
+}
+async function pageFavorites(c,query){
+  const start=parseInt(query.get('start')||'0')||0, limit=48;
+  c.innerHTML=pageHead('收藏','你收藏的影视都在这里，点开看详情。')+'<div id="fav-body"><div class="empty">加载中…</div></div>';
+  try{
+    const j=await api('/emby/Users/'+me.id+'/FavoriteItems?StartIndex='+start+'&Limit='+limit);
+    const items=(j.Items||[]).map(dtoCard), total=j.TotalRecordCount||items.length;
+    if(!items.length&&start===0){$('#fav-body').innerHTML='<div class="empty"><b>还没有收藏</b>在详情页点「收藏」，就会出现在这里。</div>';return}
+    let html='<div class="grid-posters">'+items.map(posterCard).join('')+'</div>';
+    html+='<div class="row" style="justify-content:center;margin-top:20px">';
+    if(start>0)html+=`<button class="btn secondary" onclick="nav('/favorites?start=${Math.max(0,start-limit)}')">上一页</button>`;
+    html+=`<span class="small muted">共 ${total} 项</span>`;
+    if(start+items.length<total)html+=`<button class="btn secondary" onclick="nav('/favorites?start=${start+limit}')">下一页</button>`;
+    html+='</div>';
+    $('#fav-body').innerHTML=html;
+  }catch(e){$('#fav-body').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+let heroTimer=null;
+function heroHTML(items){
+  if(!items.length)return '';
+  const it=items[0];
+  return `<div class="hero" id="hero"><img class="bg" alt="" src="${itemImg(it.id,'Backdrop',1280)}" onerror="this.remove()">
+    <div class="shade"></div><div class="body">
+    <div class="tiny" style="letter-spacing:.12em;opacity:.8">焦点推荐 · 最近入库</div>
+    <h2>${esc(it.name)}</h2>
+    <p>${it.year||''}${it.rating?' · 评分 '+Number(it.rating).toFixed(1):''}</p>
+    <button class="btn" onclick="nav('/item/${it.id}')">${ico('play')}查看详情</button></div>
+    ${items.length>1?'<div class="dots">'+items.map((x,i)=>`<button class="${i===0?'on':''}" aria-label="第 ${i+1} 张" onclick="heroGo(${i})"></button>`).join('')+'</div>':''}</div>`;
+}
+function heroGo(i){
+  const items=window._heroItems||[];const it=items[i];if(!it)return;
+  const el=document.getElementById('hero');if(!el)return;
+  el.outerHTML=heroHTML(items.slice(i).concat(items.slice(0,i)));
+  window._heroItems=items.slice(i).concat(items.slice(0,i));
+  heroAuto();
+}
+function heroAuto(){
+  clearInterval(heroTimer);
+  if((window._heroItems||[]).length<2)return;
+  heroTimer=setInterval(()=>{if(!document.getElementById('hero')){clearInterval(heroTimer);return}heroGo(1)},6000);
+}
+
 async function pageHome(c){
   c.innerHTML=pageHead('首页','继续观看、媒体库和最近入库，一眼看清。')+'<div id="home-body"><div class="empty">加载中…</div></div>';
   try{
     const isAdmin=me&&me.is_admin;
-    const [libs,resume,latest,info,pending]=await Promise.all([
+    const [libs,resume,latest,nextup,info,pending]=await Promise.all([
       api('/api/libraries'),
       api('/emby/Users/'+me.id+'/Items/Resume?Limit=12').catch(()=>({Items:[]})),
       api('/emby/Users/'+me.id+'/Items/Latest?Limit=12').catch(()=>[]),
+      api('/emby/Shows/NextUp?UserId='+me.id+'&Limit=12').catch(()=>({Items:[]})),
       api('/System/Info/Public').catch(()=>({})),
       isAdmin?api('/api/admin/pending-identification?limit=1').catch(()=>null):Promise.resolve(null)
     ]);
@@ -461,7 +569,9 @@ async function pageHome(c){
     const res=resume.Items||[];
     const lat=Array.isArray(latest)?latest:(latest.Items||[]);
     const stat=(icon,k,v,d)=>`<div class="stat-card"><div class="top"><span class="k">${k}</span><span class="ic">${ico(icon)}</span></div><div class="v num">${v}</div><div class="d">${d}</div></div>`;
-    let html='<div class="stat-grid">'
+    const nu=(nextup.Items||[]).map(dtoCard);
+    window._heroItems=lat.slice(0,5).map(dtoCard);
+    let html=heroHTML(window._heroItems)+'<div class="stat-grid">'
       +stat('film','媒体条目',totalItems.toLocaleString(),ls.length?esc(ls.map(l=>l.name+' '+(l.item_count||0).toLocaleString()).join(' · ')):'还没有媒体库')
       +(isAdmin
         ?stat('help','待识别',pending?pending.total:'-',pending&&pending.total?'<b class="warn">低置信度</b> · 需人工确认':'没有待确认条目')
@@ -472,12 +582,15 @@ async function pageHome(c){
     if(res.length){
       html+='<div class="sec-head"><h3>继续观看</h3></div><div class="rail">'+res.map(it=>posterCard({id:it.Id,name:it.Name,year:it.ProductionYear,rating:it.CommunityRating,type:it.Type==='Movie'?'movie':'series',user_data:{position_ticks:it.UserData?it.UserData.PlaybackPositionTicks:0,played:it.UserData?it.UserData.Played:false}})).join('')+'</div>';
     }
+    if(nu.length){
+      html+='<div class="sec-head"><h3>下一集</h3></div><div class="rail">'+nu.map(posterCard).join('')+'</div>';
+    }
     html+='<div class="sec-head"><h3>媒体库</h3><a onclick="nav(\'/libraries\')">全部媒体库</a></div>';
     html+=ls.length?'<div class="lib-grid">'+ls.map(libCard).join('')+'</div>':'<div class="empty"><b>还没有媒体库</b>'+(isAdmin?'去「媒体库管理」新建一个，扫库后这里会出现。':'等管理员建好媒体库后这里会出现。')+'</div>';
     if(lat.length){
       html+='<div class="sec-head"><h3>最近入库</h3></div><div class="rail">'+lat.map(it=>posterCard({id:it.Id,name:it.Name,year:it.ProductionYear,rating:it.CommunityRating,type:it.Type==='Movie'?'movie':'series',user_data:{position_ticks:it.UserData?it.UserData.PlaybackPositionTicks:0,played:it.UserData?it.UserData.Played:false}})).join('')+'</div>';
     }
-    $('#home-body').innerHTML=html;
+    $('#home-body').innerHTML=html;heroAuto();
   }catch(e){$('#home-body').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 function libTypeName(t){return {movie:'电影',series:'剧集',mixed:'混合',dynamic:'动态'}[t]||t}
@@ -496,7 +609,7 @@ function posterCard(it){
     ${it.rating?`<span class="rate num">${Number(it.rating).toFixed(1)}</span>`:''}
     ${pos?'<span class="bar"><i style="width:45%"></i></span>':''}</span>
     <span class="name" style="display:block">${esc(it.name)}</span>
-    <span class="sub" style="display:block">${it.year||''}${played?' · 已看':''}${pos?' · 已看 '+Math.round(pos/1e7/60)+' 分钟':''}</span></button>`;
+    <span class="sub" style="display:block">${it.sub?esc(it.sub):(it.year||'')}${played?' · 已看':''}${pos?' · 已看 '+Math.round(pos/1e7/60)+' 分钟':''}</span></button>`;
 }
 async function pageLibraries(c){
   c.innerHTML=pageHead('媒体库','点任意一个库进去浏览，扫库和刮削在管理页操作。')+'<div id="libs-body"><div class="empty">加载中…</div></div>';
@@ -514,6 +627,7 @@ async function pageLibrary(c,id,query){
     const l=(libs.libraries||[]).find(x=>String(x.id)===String(id));
     if(!l){c.innerHTML='<div class="empty">媒体库不存在</div>';return}
     const sort=query.get('sort')||(prefsCache&&prefsCache.default_sort)||'name';
+    const view=query.get('view')||localStorage.getItem('hehe_lib_view')||'poster';
     const genre=query.get('genre')||'';
     const year=query.get('year')||'';
     const facets=await api('/api/facets?library_id='+id).catch(()=>({}));
@@ -525,7 +639,14 @@ async function pageLibrary(c,id,query){
           <option value="year_asc" ${sort==='year_asc'?'selected':''}>年份旧→新</option>
           <option value="rating" ${sort==='rating'?'selected':''}>评分</option>
           <option value="added" ${sort==='added'?'selected':''}>最近添加</option>
+          <option value="premiere" ${sort==='premiere'?'selected':''}>首播日期</option>
+          <option value="dateplayed" ${sort==='dateplayed'?'selected':''}>最近观看</option>
+          <option value="random" ${sort==='random'?'selected':''}>随机</option>
         </select>
+        <span class="view-toggle" role="group" aria-label="视图模式">
+          <button class="${view==='poster'?'on':''}" onclick="setLibView('${id}','poster')">海报</button>
+          <button class="${view==='thumb'?'on':''}" onclick="setLibView('${id}','thumb')">缩略图</button>
+        </span>
         ${(facets.genres||[]).length?`<select style="width:auto" onchange="nav('/library/${id}?sort=${sort}&genre='+encodeURIComponent(this.value))"><option value="">全部类型</option>${facets.genres.map(g=>`<option ${g===genre?'selected':''}>${esc(g)}</option>`).join('')}</select>`:''}
         ${(facets.years||[]).length?`<select style="width:auto" onchange="nav('/library/${id}?sort=${sort}&year='+this.value)"><option value="">全部年份</option>${facets.years.map(y=>`<option ${String(y)===year?'selected':''}>${y}</option>`).join('')}</select>`:''}
       </div>
@@ -536,17 +657,47 @@ async function pageLibrary(c,id,query){
     if(year)qs+='&year='+encodeURIComponent(year);
     const j=await api('/api/libraries/'+id+'/items'+qs);
     const items=j.items||[];
-    $('#lib-items').innerHTML=items.length?'<div class="grid-posters">'+items.map(posterCard).join('')+'</div>':'<div class="empty"><b>这个库还是空的</b>扫一次库，或检查路径下有没有媒体文件。</div>';
+    $('#lib-items').innerHTML=items.length?(view==='thumb'?'<div class="grid-thumbs">'+items.map(thumbCard).join('')+'</div>':'<div class="grid-posters">'+items.map(posterCard).join('')+'</div>'):'<div class="empty"><b>这个库还是空的</b>扫一次库，或检查路径下有没有媒体文件。</div>';
   }catch(e){c.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
+function setLibView(id,view){localStorage.setItem('hehe_lib_view',view);const q=new URLSearchParams(location.hash.split('?')[1]||'');q.set('view',view);nav('/library/'+id+'?'+q.toString())}
+const FUNC_INDEX=[
+  {name:'首页',kw:'home 主页 继续观看 下一集',path:'/'},
+  {name:'媒体库',kw:'library 库 浏览',path:'/libraries'},
+  {name:'收藏',kw:'favorite 收藏夹',path:'/favorites'},
+  {name:'我的',kw:'profile 偏好 密码 主题',path:'/profile'},
+  {name:'仪表盘',kw:'dashboard 控制台 活动 登录失败 统计',path:'/admin/dashboard',admin:1},
+  {name:'媒体库管理',kw:'扫库 刮削 探测 封面 新建库',path:'/admin/libraries',admin:1},
+  {name:'元数据',kw:'tmdb 刮削设置 评分 人物合并',path:'/admin/metadata',admin:1},
+  {name:'待识别',kw:'pending 未匹配 置信度',path:'/admin/pending',admin:1},
+  {name:'自检',kw:'selfcheck 修复 mediainfo',path:'/admin/selfcheck',admin:1},
+  {name:'用户管理',kw:'users 账号 权限',path:'/admin/users',admin:1},
+  {name:'计划任务',kw:'scheduler 定时 任务 取消',path:'/admin/scheduler',admin:1},
+  {name:'备份',kw:'backup 还原',path:'/admin/backup',admin:1},
+  {name:'通知',kw:'notify telegram webhook',path:'/admin/notify',admin:1},
+  {name:'日志',kw:'logs 日志',path:'/admin/logs',admin:1},
+  {name:'系统',kw:'system 设置 api密钥 诊断',path:'/admin/system',admin:1},
+  {name:'插件',kw:'plugins 插件商店',path:'/admin/plugins',admin:1}];
+function recentSearches(){try{return JSON.parse(localStorage.getItem('hehe_recent_search')||'[]')}catch(e){return[]}}
 async function pageSearch(c,q){
-  c.innerHTML=pageHead('搜索','影片、剧集一起搜，结果点开看详情。')+`<div class="row"><input id="sq" style="flex:1" placeholder="输入关键词" value="${esc(q)}" onkeydown="if(event.key==='Enter')nav('/search?q='+encodeURIComponent(this.value))"><button class="btn" onclick="nav('/search?q='+encodeURIComponent(document.getElementById('sq').value))">搜索</button></div><div id="sres" style="margin-top:20px"></div>`;
-  if(!q)return;
+  c.innerHTML=pageHead('搜索','影视、人物、功能一起搜，结果点开直达。')+`<div class="row"><input id="sq" style="flex:1" placeholder="输入关键词" value="${esc(q)}" onkeydown="if(event.key==='Enter')nav('/search?q='+encodeURIComponent(this.value))"><button class="btn" onclick="nav('/search?q='+encodeURIComponent(document.getElementById('sq').value))">搜索</button></div><div id="sres" style="margin-top:20px"></div>`;
+  if(!q){
+    const rec=recentSearches();
+    $('#sres').innerHTML=rec.length?'<div class="sec-head"><h3>最近搜索</h3><a onclick="localStorage.removeItem(\'hehe_recent_search\');render()">清空</a></div><div class="row">'+rec.map(x=>`<button class="btn secondary sm" onclick="nav('/search?q='+encodeURIComponent('${esc(x)}'))">${esc(x)}</button>`).join('')+'</div>':'<div class="empty">输入片名、演员名，或功能名（如「备份」「待识别」）试试。</div>';
+    return;
+  }
+  const rec=[q,...recentSearches().filter(x=>x!==q)].slice(0,10);
+  localStorage.setItem('hehe_recent_search',JSON.stringify(rec));
   $('#sres').innerHTML='<div class="empty">搜索中…</div>';
+  const funcs=FUNC_INDEX.filter(f=>(!f.admin||(me&&me.is_admin))&&(f.name.includes(q)||f.kw.toLowerCase().includes(q.toLowerCase())));
   try{
     const j=await api('/api/search?q='+encodeURIComponent(q)+'&limit=60');
-    const items=j.items||j.hints||[];
-    $('#sres').innerHTML=items.length?'<div class="grid-posters">'+items.map(posterCard).join('')+'</div>':'<div class="empty">没搜到「'+esc(q)+'」</div>';
+    const items=j.items||[], people=j.people||[];
+    let html='';
+    if(funcs.length)html+='<div class="sec-head"><h3>功能</h3></div><div class="row">'+funcs.map(f=>`<button class="btn secondary" onclick="nav('${f.path}')">${esc(f.name)}</button>`).join('')+'</div>';
+    if(people.length)html+='<div class="sec-head"><h3>人物</h3></div><div class="people-row">'+people.map(personCard).join('')+'</div>';
+    if(items.length)html+='<div class="sec-head"><h3>影视</h3></div><div class="grid-posters">'+items.map(posterCard).join('')+'</div>';
+    $('#sres').innerHTML=html||'<div class="empty">没搜到「'+esc(q)+'」</div>';
   }catch(e){$('#sres').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 // ---------- item & person ----------
@@ -619,10 +770,18 @@ async function pageItem(c,id){
       html+='<div class="sec-head"><h3>文件</h3></div><div class="card"><table><tr><th>路径</th><th>大小</th><th>码率</th></tr>'+
         files.map(f=>`<tr><td class="tiny">${esc(f.path)}</td><td class="num">${fmtSize(f.size)}</td><td class="num">${f.bitrate?Math.round(f.bitrate/1000)+' kbps':'-'}</td></tr>`).join('')+'</table></div>';
     }
-    html+='<div id="subs"></div>';
+    html+='<div id="subs"></div><div id="similar"></div>';
     c.innerHTML=html;
-    loadSubs(it.id);
+    loadSubs(it.id);loadSimilar(it.id);
   }catch(e){c.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+}
+async function loadSimilar(id){
+  const el=$('#similar');if(!el)return;
+  try{
+    const j=await api('/emby/Items/'+id+'/Similar?Limit=12');
+    const items=(j.Items||[]).map(dtoCard);
+    if(items.length)el.innerHTML='<div class="sec-head"><h3>相似推荐</h3></div><div class="rail">'+items.map(posterCard).join('')+'</div>';
+  }catch(e){}
 }
 async function togglePlayed(id,played){
   try{await api('/api/items/'+id+'/userdata',{method:'POST',body:JSON.stringify({played})});render()}catch(e){toast(e.message)}
@@ -842,25 +1001,217 @@ async function detectMarkers(id){
 async function ratingsLib(id){
   try{await api('/api/libraries/'+id+'/ratings',{method:'POST'});toast('评分拉取已启动');pollJob(id,'ratings')}catch(e){toast(e.message)}
 }
+
+// ---------- batch2: library options / cover / scan helpers ----------
+function fmtRelTime(ts){
+  if(!ts)return '未扫描';
+  const d=Math.floor(Date.now()/1000)-Number(ts);
+  if(d<60)return '刚刚';
+  if(d<3600)return Math.floor(d/60)+' 分钟前';
+  if(d<86400)return Math.floor(d/3600)+' 小时前';
+  if(d<86400*30)return Math.floor(d/86400)+' 天前';
+  return new Date(Number(ts)*1000).toLocaleDateString();
+}
+function fmtScanTime(v){
+  if(!v)return '-';
+  if(typeof v==='number')return fmtTime(v);
+  const d=new Date(v);return isNaN(d)?String(v):d.toLocaleString();
+}
+function isReadonlyLib(l){return !!l&&(l.mode==='readonly'||(l.options&&l.options.metadataMode==='readonly'))}
+function scanStatusBadge(st){
+  if(st==='done'||st==='completed'||st==='success'||st==='ok')return '<span class="badge ok">完成</span>';
+  if(st==='failed'||st==='error')return '<span class="badge danger">失败</span>';
+  if(st==='running')return '<span class="badge warn">运行中</span>';
+  if(st==='cancelled'||st==='canceled')return '<span class="badge">已取消</span>';
+  return '<span class="badge">'+esc(st||'-')+'</span>';
+}
+function scanRunsHTML(runs){
+  if(!runs||!runs.length)return '<span class="muted small">暂无扫描记录</span>';
+  const errN=e=>Array.isArray(e)?e.length:(e&&typeof e==='object'?Object.keys(e).length:(Number(e)||0));
+  return '<div class="scan-runs-wrap"><table><tr><th>开始时间</th><th>新增</th><th>更新</th><th>删除</th><th>错误</th><th>状态</th></tr>'+
+    runs.map(r=>`<tr><td class="tiny muted" title="完成：${esc(fmtScanTime(r.finished_at))}">${esc(fmtScanTime(r.started_at))}</td><td class="num">${r.added??0}</td><td class="num">${r.updated??0}</td><td class="num">${r.deleted??r.removed??0}</td><td class="num">${errN(r.errors)}</td><td>${scanStatusBadge(r.status)}</td></tr>`).join('')+'</table></div>';
+}
+async function loadScanRuns(id,elId,limit){
+  const el=document.getElementById(elId);if(!el)return;
+  try{
+    const j=await api('/api/libraries/'+id+'/scan-runs');
+    const runs=Array.isArray(j)?j:(j.runs||[]);
+    el.innerHTML=scanRunsHTML(runs.slice(0,limit||5));
+  }catch(e){el.innerHTML='<span class="err small">扫描记录读取失败：'+esc(e.message)+'</span>'}
+}
+function scanRunsDlg(id){
+  const l=(window._libs||[]).find(x=>x.id===id)||{};
+  openModal(`<h3 style="margin-top:0">扫描记录：${esc(l.name||'')}</h3>
+    <div id="sr-body"><div class="empty">加载中…</div></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">关闭</button></div>`);
+  loadScanRuns(id,'sr-body',10);
+}
+function defaultLibOptions(){
+  return {metadataMode:'normal',strictScan:false,scanRepair:false,preserveStrmMediaInfo:false,hideStrmUrl:true,allowStrmRelay:false,
+    titleLanguage:'',metadataLanguage:'',metadataCountry:'',imageLanguage:'follow',retryExternalEpisodeTitles:false,scanConcurrency:0,
+    versionSort:'dynamicRange',versionSortReverse:false,enableMerge:true,mergeSame:false,markersEnabled:true,markerOnline:true,markerDetection:false,
+    metadataPlugins:[],subtitleFetching:false,subtitleUseMetadata:true,subtitleSources:[],refreshScan:'none'};
+}
+function optSwitch(f,label,help,on,onchange){
+  return `<div class="opt-field"><div class="opt-head"><label for="opt-${f}">${esc(label)}</label>
+    <label class="switch"><input type="checkbox" id="opt-${f}" aria-label="${esc(label)}" ${on?'checked':''}${onchange?` onchange="${onchange}"`:''}><span class="track"></span><span class="thumb"></span></label></div>
+    <div class="opt-help">${esc(help)}</div></div>`;
+}
+function optText(f,label,help,val,ph,attrs){
+  return `<div class="opt-field"><label for="opt-${f}">${esc(label)}</label>
+    <input id="opt-${f}" value="${esc(val??'')}" placeholder="${esc(ph||'')}" aria-label="${esc(label)}" ${attrs||''}>
+    <div class="opt-help">${esc(help)}</div></div>`;
+}
+function optSelect(f,label,help,val,opts){
+  const list=opts.some(o=>o[0]===val)?opts:[[val,(val||'（空）')+'（当前）']].concat(opts);
+  return `<div class="opt-field"><label for="opt-${f}">${esc(label)}</label>
+    <select id="opt-${f}" aria-label="${esc(label)}">${list.map(o=>`<option value="${esc(o[0])}" ${o[0]===val?'selected':''}>${esc(o[1])}</option>`).join('')}</select>
+    <div class="opt-help">${esc(help)}</div></div>`;
+}
+function optListText(v){return Array.isArray(v)?v.join(', '):String(v||'')}
+function libOptionsHTML(o,eff){
+  o=Object.assign(defaultLibOptions(),o||{});eff=eff||{};
+  const followPh=f=>eff[f]?'留空跟随全局（当前生效：'+eff[f]+'）':'留空跟随全局';
+  const followHelp=(f,base)=>base+'留空跟随全局'+(eff[f]?'，当前生效 '+eff[f]:'')+'。';
+  const group=(title,open,inner)=>`<details class="opt-group"${open?' open':''}><summary>${esc(title)}</summary><div class="opt-body">${inner}</div></details>`;
+  return group('刮削',true,
+      optSelect('metadataMode','元数据模式','normal 正常刮削并可写回；readonly 只读，不向媒体目录写 NFO/图片。',o.metadataMode,[['normal','正常（normal）'],['readonly','只读（readonly）']])+
+      optText('metadataPlugins','元数据插件（逗号分隔）','按填写顺序依次调用，顺序即优先级。未生效：插件暂无补空字段接口，先存配置。',optListText(o.metadataPlugins),'如 plugin-a, plugin-b')+
+      optSwitch('retryExternalEpisodeTitles','重试外部集标题','开启后，对之前没拿到外部集标题的集在后续扫描时重试。',!!o.retryExternalEpisodeTitles)+
+      optSelect('refreshScan','刷新扫描方式','手动/定时刷新时用哪种扫描：快速只查变化，全量逐个核对，不扫描则跳过。',o.refreshScan,[['quick','快速（quick）'],['full','全量（full）'],['none','不扫描（none）']]))
+    +group('STRM',false,
+      optSwitch('strictScan','严格扫描','开启后更严格地核对 STRM 文件变化，慢一些但更准。',!!o.strictScan)+
+      optSwitch('preserveStrmMediaInfo','保留 STRM 媒体信息','开启后重扫不覆盖已探测到的 STRM 媒体信息（码率/分辨率等）。',!!o.preserveStrmMediaInfo)+
+      optSwitch('hideStrmUrl','隐藏 STRM 地址','开启后接口与客户端不暴露 STRM 的真实 URL。',!!o.hideStrmUrl)+
+      optSwitch('allowStrmRelay','允许 STRM 中转','开启后播放可经服务器中转 STRM 流（占服务器带宽）；关闭则客户端直连源站。',!!o.allowStrmRelay))
+    +group('语言',false,
+      optText('titleLanguage','标题语言',followHelp('titleLanguage','条目标题使用的语言，如 zh-CN、en-US。'),o.titleLanguage,followPh('titleLanguage'))+
+      optText('metadataLanguage','元数据语言',followHelp('metadataLanguage','刮削简介等元数据使用的语言，如 zh-CN、en-US。'),o.metadataLanguage,followPh('metadataLanguage'))+
+      optText('metadataCountry','元数据国家/地区',followHelp('metadataCountry','影响分级与上映信息，如 CN、US、JP。'),o.metadataCountry,followPh('metadataCountry'))+
+      optText('imageLanguage','图片语言','follow 跟随元数据语言，none 不指定图片语言，也可直接填语言码如 zh-CN、en、ja。',o.imageLanguage||'follow','follow','list="lb-imglang-list"')+
+      '<datalist id="lb-imglang-list"><option value="follow"></option><option value="none"></option><option value="zh-CN"></option><option value="en"></option><option value="ja"></option><option value="ko"></option></datalist>')
+    +group('扫描',false,
+      optText('scanConcurrency','扫描并发数','0 = 跟随全局'+(eff.scanConcurrency!==undefined&&eff.scanConcurrency!==null?'（当前生效 '+eff.scanConcurrency+'）':'')+'；范围 0–64，调大扫得快但更吃磁盘/网络。',o.scanConcurrency??0,'0','type="number" min="0" max="64" step="1" inputmode="numeric"')+
+      optSwitch('scanRepair','扫描修复','开启后扫描时修复问题条目：重刮错误 NFO、重新探测媒体信息。',!!o.scanRepair,"document.getElementById('opt-scanRepair-warn').style.display=this.checked?'block':'none'")+
+      `<div class="warn-note" id="opt-scanRepair-warn" style="display:${o.scanRepair?'block':'none'}">开启扫描修复后，下次扫描将重刮错误 NFO 并重新探测媒体信息，耗时更长；请先确认媒体目录可写，只读目录会修复失败。</div>`)
+    +group('版本合并',false,
+      optSelect('versionSort','多版本排序依据','同一条目多个文件版本时，默认版本按此依据排在最前。',o.versionSort,[['dynamicRange','动态范围（dynamicRange）'],['bitrate','码率（bitrate）'],['resolution','分辨率（resolution）'],['fileSize','文件大小（fileSize）'],['versionName','版本名（versionName）']])+
+      optSwitch('versionSortReverse','版本排序反转','开启后多版本按上面依据的相反顺序排列。',!!o.versionSortReverse)+
+      optSwitch('enableMerge','启用版本合并','开启后同一作品的多个文件合并为一个条目的多个版本。',!!o.enableMerge)+
+      optSwitch('mergeSame','合并相同版本','开启后参数相同的重复版本也合并展示，不重复列出。',!!o.mergeSame))
+    +group('片头片尾',false,
+      optSwitch('markersEnabled','启用片头片尾标记','开启后为剧集提供跳过片头/片尾的标记。',!!o.markersEnabled)+
+      optSwitch('markerOnline','在线标记','未生效：暂无在线标记源，先存配置。',!!o.markerOnline)+
+      optSwitch('markerDetection','本地检测标记','开启后用音频指纹在本地检测片头片尾，耗 CPU。',!!o.markerDetection))
+    +group('字幕',false,
+      optSwitch('subtitleFetching','自动获取字幕','未生效：暂无字幕抓取源，先存配置。',!!o.subtitleFetching)+
+      optSwitch('subtitleUseMetadata','用元数据匹配字幕','开启后按刮削到的元数据（原名/年份等）匹配字幕，提高命中率。',!!o.subtitleUseMetadata)+
+      optText('subtitleSources','字幕源（逗号分隔，最多 2 个）','按填写顺序依次尝试，最多填 2 个；留空用默认字幕源。',optListText(o.subtitleSources),'如 source-a, source-b'));
+}
+function splitList(v){return String(v||'').split(/[,，]/).map(s=>s.trim()).filter(Boolean)}
+function collectLibOptions(){
+  const base=(window._libEdit&&window._libEdit.options)||{};
+  const el=f=>document.getElementById('opt-'+f);
+  if(!el('metadataMode'))return Object.assign({},base);
+  const chk=f=>!!(el(f)&&el(f).checked);
+  const txt=f=>el(f)?el(f).value.trim():'';
+  const concurrency=Number(txt('scanConcurrency'));
+  if(!Number.isInteger(concurrency)||concurrency<0||concurrency>64){
+    const e=new Error('scanConcurrency 须为 0–64 的整数（0 跟随全局）');e.opt=true;throw e;
+  }
+  const subtitleSources=splitList(txt('subtitleSources'));
+  if(subtitleSources.length>2){
+    const e=new Error('subtitleSources 最多 2 个');e.opt=true;throw e;
+  }
+  // 以打开时的 options 为基础覆盖已知字段，保留后端新增的未知键
+  return Object.assign({},base,{
+    metadataMode:txt('metadataMode'),strictScan:chk('strictScan'),scanRepair:chk('scanRepair'),
+    preserveStrmMediaInfo:chk('preserveStrmMediaInfo'),hideStrmUrl:chk('hideStrmUrl'),allowStrmRelay:chk('allowStrmRelay'),
+    titleLanguage:txt('titleLanguage'),metadataLanguage:txt('metadataLanguage'),metadataCountry:txt('metadataCountry'),
+    imageLanguage:txt('imageLanguage')||'follow',retryExternalEpisodeTitles:chk('retryExternalEpisodeTitles'),
+    scanConcurrency:concurrency,versionSort:txt('versionSort'),versionSortReverse:chk('versionSortReverse'),
+    enableMerge:chk('enableMerge'),mergeSame:chk('mergeSame'),markersEnabled:chk('markersEnabled'),
+    markerOnline:chk('markerOnline'),markerDetection:chk('markerDetection'),
+    metadataPlugins:splitList(txt('metadataPlugins')),subtitleFetching:chk('subtitleFetching'),
+    subtitleUseMetadata:chk('subtitleUseMetadata'),subtitleSources:subtitleSources,refreshScan:txt('refreshScan')});
+}
+function refreshCoverPreview(imgId,id){
+  const img=document.getElementById(imgId);if(!img)return;
+  img.style.display='';img.src=imgURL('/api/libraries/'+id+'/cover')+'&t='+Date.now();
+}
+function setCoverManualUI(badgeId,manual){
+  const b=document.getElementById(badgeId);
+  if(b){b.className='badge '+(manual?'warn':'ok');b.textContent=manual?'手动封面':'自动封面'}
+  document.querySelectorAll('[data-cover-force]').forEach(x=>x.style.display=manual?'':'none');
+  if(window._libEdit)window._libEdit.manual_cover=!!manual;
+  const l=(window._libs||[]).find(x=>window._libEdit&&x.id===window._libEdit.id);
+  if(l)l.manual_cover=!!manual;
+}
+async function uploadLibCover(id,inputId,imgId,badgeId){
+  const input=document.getElementById(inputId);
+  const f=input&&input.files[0];if(!f){toast('先选图片文件');return}
+  const fd=new FormData();fd.append('file',f);
+  try{
+    const r=await fetch('/api/libraries/'+id+'/cover/upload',{method:'POST',headers:{'Authorization':'Bearer '+token()},body:fd});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+    toast('手动封面已上传');
+    setCoverManualUI(badgeId,true);refreshCoverPreview(imgId,id);
+    if(input)input.value='';
+  }catch(e){toast(e.message)}
+}
+function libCoverHTML(l,id){
+  if(!id)return '<p class="muted small" style="margin-top:12px">先保存新建媒体库，再回来上传或生成封面。</p>';
+  const manual=!!l.manual_cover;
+  return `<div class="row" style="margin-top:12px"><span id="lb-cover-badge" class="badge ${manual?'warn':'ok'}">${manual?'手动封面':'自动封面'}</span>
+      ${manual?'<span class="tiny muted">手动封面时点「生成封面」会被跳过，需要覆盖时用「强制生成」。</span>':''}</div>
+    <div style="margin-top:12px"><img id="lb-cover-img" class="cover-prev" alt="${esc(l.name||'')} 的媒体库封面" src="${imgURL('/api/libraries/'+id+'/cover')+'&t='+Date.now()}" onerror="this.style.display='none'"></div>
+    <label for="lb-cover-file">上传手动封面</label>
+    <div class="row"><input type="file" id="lb-cover-file" accept="image/*" aria-label="选择手动封面图片" style="flex:1;min-width:200px">
+      <button class="btn secondary" onclick="uploadLibCover(${id},'lb-cover-file','lb-cover-img','lb-cover-badge')">上传</button></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn secondary" onclick="genCover(${id},false,'lb-cover-img','lb-cover-badge')">生成封面</button>
+      <button class="btn danger-soft" data-cover-force style="display:${manual?'':'none'}" onclick="genCover(${id},true,'lb-cover-img','lb-cover-badge')">强制生成（覆盖手动封面）</button>
+    </div>`;
+}
 function coverDlg(id){
   const l=(window._libs||[]).find(x=>x.id===id)||{};
+  window._libEdit={id:id,options:l.options||{},manual_cover:!!l.manual_cover};
   let st={};try{st=JSON.parse(l.cover_style||'{}')}catch(e){}
+  const manual=!!l.manual_cover;
   openModal(`<h3 style="margin-top:0">生成封面：${esc(l.name||'')}</h3>
+    <div class="row"><span id="cv-cover-badge" class="badge ${manual?'warn':'ok'}">${manual?'手动封面':'自动封面'}</span>
+      ${manual?'<span class="tiny muted">手动封面时点「生成」会被跳过，需要覆盖时用「强制生成」。</span>':''}</div>
     <div class="form-grid">
       <div><label>布局</label><select id="cv-layout"><option value="grid2" ${st.layout==='grid2'||!st.layout?'selected':''}>2×2 拼图</option><option value="grid3" ${st.layout==='grid3'?'selected':''}>3×3 拼图</option><option value="single" ${st.layout==='single'?'selected':''}>单图</option></select></div>
       <div><label>覆盖文字（空=库名）</label><input id="cv-text" value="${esc(st.text||'')}"></div>
       <div><label>显示文字（需先在元数据页配字体）</label><select id="cv-show"><option value="1" ${st.show_text!==false?'selected':''}>显示</option><option value="0" ${st.show_text===false?'selected':''}>不显示</option></select></div>
       <div><label>动态封面 APNG</label><select id="cv-anim"><option value="0" ${!st.animated?'selected':''}>不生成</option><option value="1" ${st.animated?'selected':''}>生成</option></select></div>
     </div>
-    <div style="margin-top:12px"><img id="cv-prev" style="max-width:100%;border-radius:8px" src="${imgURL('/api/libraries/'+id+'/cover')}" onerror="this.style.display='none'"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">关闭</button><button class="btn" onclick="genCover(${id})">生成</button></div>`);
+    <div style="margin-top:12px"><img id="cv-prev" class="cover-prev" alt="${esc(l.name||'')} 的媒体库封面" src="${imgURL('/api/libraries/'+id+'/cover')+'&t='+Date.now()}" onerror="this.style.display='none'"></div>
+    <label for="cv-cover-file">上传手动封面</label>
+    <div class="row"><input type="file" id="cv-cover-file" accept="image/*" aria-label="选择手动封面图片" style="flex:1;min-width:200px">
+      <button class="btn secondary" onclick="uploadLibCover(${id},'cv-cover-file','cv-prev','cv-cover-badge')">上传</button></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">关闭</button>
+      <button class="btn danger-soft" data-cover-force style="display:${manual?'':'none'}" onclick="genCover(${id},true,'cv-prev','cv-cover-badge')">强制生成</button>
+      <button class="btn" onclick="genCover(${id},false,'cv-prev','cv-cover-badge')">生成</button></div>`);
 }
-async function genCover(id){
-  const style={layout:$('#cv-layout').value,text:$('#cv-text').value,show_text:$('#cv-show').value==='1',animated:$('#cv-anim').value==='1'};
+async function genCover(id,force,imgId,badgeId){
+  imgId=imgId||'cv-prev';badgeId=badgeId||'cv-cover-badge';
+  const body={};
+  if(document.getElementById('cv-layout')){
+    body.style={layout:$('#cv-layout').value,text:$('#cv-text').value,show_text:$('#cv-show').value==='1',animated:$('#cv-anim').value==='1'};
+  }
   try{
-    await api('/api/libraries/'+id+'/cover',{method:'POST',body:JSON.stringify({style})});
-    toast('封面已生成');
-    const img=$('#cv-prev');if(img){img.style.display='';img.src=imgURL('/api/libraries/'+id+'/cover')+'&t='+Date.now()}
+    const j=await api('/api/libraries/'+id+'/cover'+(force?'?force=1':''),{method:'POST',body:JSON.stringify(body)});
+    if(j&&j.skipped){
+      toast('已跳过：当前是手动封面，点「强制生成」可覆盖');
+      setCoverManualUI(badgeId,true);
+      return;
+    }
+    toast(force?'已强制生成封面':'封面已生成');
+    if(force)setCoverManualUI(badgeId,false);
+    refreshCoverPreview(imgId,id);
   }catch(e){toast(e.message)}
 }
 async function saveRatingsCfg(){
@@ -908,7 +1259,7 @@ async function uninstallPlugin(name){
 async function admDashboard(c){
   c.innerHTML=pageHead('仪表盘','服务是否健康、库有多大、谁在看，先看这三件事。')+'<div id="dash"><div class="empty">加载中…</div></div>';
   try{
-    const [st,dg,libs,sess]=await Promise.all([api('/api/admin/status'),api('/api/admin/diagnostics'),api('/api/libraries'),api('/api/admin/sessions')]);
+    const [st,dg,libs,sess,act,fails]=await Promise.all([api('/api/admin/status'),api('/api/admin/diagnostics'),api('/api/libraries'),api('/api/admin/sessions'),api('/api/admin/activity?limit=10').catch(()=>({events:[],total:0,dropped:0})),api('/api/admin/login-failures?limit=10').catch(()=>({failures:[]}))]);
     const up=st.uptime_sec||0;
     const upStr=Math.floor(up/86400)+'天 '+Math.floor(up%86400/3600)+'时 '+Math.floor(up%3600/60)+'分';
     const playing=Object.values(dg.playing||{}).reduce((a,b)=>a+b,0);
@@ -927,7 +1278,9 @@ async function admDashboard(c){
         <tr><td class="muted">Goroutine</td><td>${st.goroutines}</td></tr>
         <tr><td class="muted">活跃会话</td><td>${(sess.sessions||[]).length}</td></tr>
       </table></div>
-      <h3>媒体库</h3><div class="card">${(libs.libraries||[]).map(l=>`<div class="row" style="justify-content:space-between;padding:6px 0"><span>${esc(l.name)} <span class="badge">${esc(l.type)}</span></span><span class="muted small">${l.item_count} 项</span></div>`).join('')||'<span class="muted small">还没有媒体库</span>'}</div>`;
+      <h3>媒体库</h3><div class="card">${(libs.libraries||[]).map(l=>`<div class="row" style="justify-content:space-between;padding:6px 0"><span>${esc(l.name)} <span class="badge">${esc(l.type)}</span></span><span class="muted small">${l.item_count} 项</span></div>`).join('')||'<span class="muted small">还没有媒体库</span>'}</div>
+      <h3>最近活动</h3><div class="card">${(act.events||[]).length?act.events.map(e=>`<div class="act-row"><span class="badge ${e.severity==='warn'?'warn':e.severity==='error'?'danger':'blue'}">${esc(e.type)}</span><span style="flex:1;min-width:0">${esc(e.actor)}${e.target?' → '+esc(e.target):''}</span><span class="tiny muted">${fmtTime(e.created_at)}</span></div>`).join(''):'<span class="muted small">暂无活动事件（登录失败、扫库完成、用户变更、开始播放会记录在这里）</span>'}${act.dropped?`<div class="tiny muted" style="margin-top:8px">事件缓冲丢弃 ${act.dropped} 条</div>`:''}</div>
+      <h3>最近登录失败</h3><div class="card">${(fails.failures||[]).length?`<table><tr><th>用户</th><th>来源 IP</th><th>时间</th></tr>${fails.failures.map(f=>`<tr><td>${esc(f.username)}</td><td class="tiny">${esc(f.ip)}</td><td class="tiny muted">${fmtTime(f.failed_at)}</td></tr>`).join('')}</table>`:'<span class="muted small">暂无登录失败记录</span>'}</div>`;
   }catch(e){$('#dash').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 async function admLibraries(c){
@@ -937,23 +1290,25 @@ async function admLibraries(c){
   try{
     const j=await api('/api/libraries');
     const ls=j.libraries||[];
+    window._libs=ls;
     $('#liblist').innerHTML=ls.length?ls.map((l,i)=>`<div class="card" style="margin-bottom:12px">
       <div class="row" style="justify-content:space-between">
-        <div><strong>${esc(l.name)}</strong> <span class="badge">${esc(l.type)}</span> <span class="badge ${l.mode==='readonly'?'warn':''}">${l.mode==='readonly'?'只读':'正常'}</span>
-        <div class="tiny muted">${(l.paths||[]).map(esc).join('、')} · ${l.item_count} 项${l.scrape_language?' · 刮削语言 '+esc(l.scrape_language):''}</div></div>
+        <div style="min-width:0"><strong>${esc(l.name)}</strong> <span class="badge">${esc(l.type)}</span> <span class="badge ${isReadonlyLib(l)?'warn':''}">${isReadonlyLib(l)?'只读':'正常'}</span>${l.manual_cover?' <span class="badge blue">手动封面</span>':''}
+        <div class="tiny muted">${(l.paths||[]).map(esc).join('、')}${l.scrape_language?' · 刮削语言 '+esc(l.scrape_language):''}</div>
+        <div class="tiny muted"><span class="num">${(l.item_count||0).toLocaleString()}</span> 项 · 上次扫描：<span title="${l.last_scan_at?esc(fmtTime(l.last_scan_at)):''}">${esc(fmtRelTime(l.last_scan_at))}</span></div></div>
         <div class="row">
-          <button class="btn secondary sm" onclick="moveLib(${l.id},-1)" ${i===0?'disabled':''} aria-label="上移">${ico('up')}</button>
-          <button class="btn secondary sm" onclick="moveLib(${l.id},1)" ${i===ls.length-1?'disabled':''} aria-label="下移">${ico('down')}</button>
-          <button class="btn secondary sm" onclick="scanLib(${l.id})">扫库</button>
-          <button class="btn secondary sm" onclick="scrapeLib(${l.id})">刮削</button>
-          <button class="btn secondary sm" onclick="probeLib(${l.id})">探测</button>
-          <button class="btn secondary sm" onclick="ratingsLib(${l.id})">评分</button>
-          <button class="btn secondary sm" onclick="coverDlg(${l.id})">封面</button>
-          <button class="btn secondary sm" onclick="libEditDlg(${l.id})">编辑</button>
-          <button class="btn danger-soft sm" onclick="delLib(${l.id})">删除</button>
+          <button class="btn secondary sm" onclick="moveLib(${l.id},-1)" ${i===0?'disabled':''} aria-label="上移 ${esc(l.name)}">${ico('up')}</button>
+          <button class="btn secondary sm" onclick="moveLib(${l.id},1)" ${i===ls.length-1?'disabled':''} aria-label="下移 ${esc(l.name)}">${ico('down')}</button>
+          <button class="btn secondary sm" onclick="scanLib(${l.id})" aria-label="扫描 ${esc(l.name)}">扫库</button>
+          <button class="btn secondary sm" onclick="scrapeLib(${l.id})" aria-label="刮削 ${esc(l.name)}">刮削</button>
+          <button class="btn secondary sm" onclick="probeLib(${l.id})" aria-label="探测 ${esc(l.name)}">探测</button>
+          <button class="btn secondary sm" onclick="ratingsLib(${l.id})" aria-label="拉取评分 ${esc(l.name)}">评分</button>
+          <button class="btn secondary sm" onclick="coverDlg(${l.id})" aria-label="封面 ${esc(l.name)}">封面</button>
+          <button class="btn secondary sm" onclick="scanRunsDlg(${l.id})" aria-label="扫描记录 ${esc(l.name)}">记录</button>
+          <button class="btn secondary sm" onclick="libEditDlg(${l.id})" aria-label="编辑 ${esc(l.name)}">编辑</button>
+          <button class="btn danger-soft sm" onclick="delLib(${l.id})" aria-label="删除 ${esc(l.name)}">删除</button>
         </div>
       </div><div id="job-${l.id}" class="tiny muted" style="margin-top:6px"></div></div>`).join(''):'<div class="empty">还没有媒体库</div>';
-    window._libs=ls;
   }catch(e){$('#liblist').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 async function moveLib(id,dir){
@@ -962,9 +1317,37 @@ async function moveLib(id,dir){
   [ls[i],ls[j]]=[ls[j],ls[i]];
   try{await api('/api/libraries/order',{method:'POST',body:JSON.stringify({ids:ls.map(l=>l.id)})});render()}catch(e){toast(e.message)}
 }
-async function scanLib(id){
-  toast('扫库中…');
-  try{await api('/api/libraries/'+id+'/scan',{method:'POST'});pollScan(id)}catch(e){toast(e.message)}
+function scanLib(id){
+  const l=(window._libs||[]).find(x=>x.id===id)||{};
+  const o=l.options||{},eff=l.effectiveOptions||{};
+  const tri=(f,label,help)=>{
+    const cur=eff[f]!==undefined?eff[f]:o[f];
+    const curText=cur===undefined?'未知':(cur?'开':'关');
+    const onchange=f==='scanRepair'?' onchange="document.getElementById(\'scan-repair-warn\').style.display=this.value===\'on\'?\'block\':\'none\'"':'';
+    return `<div class="opt-field"><label for="scan-${f}">${esc(label)}</label>
+      <select id="scan-${f}" aria-label="${esc(label)}"${onchange}>
+        <option value="inherit" selected>沿用库设置（当前：${curText}）</option>
+        <option value="on">本次开启</option><option value="off">本次关闭</option></select>
+      <div class="opt-help">${esc(help)}</div></div>`;
+  };
+  openModal(`<h3 style="margin-top:0">扫库：${esc(l.name||'')}</h3>
+    <p class="muted small">下面三项只对本次扫描生效（overrides），不会改库的保存设置；选「沿用」即用库设置。</p>
+    ${tri('strictScan','严格扫描','更严格地核对 STRM 文件变化，慢一些但更准。')}
+    ${tri('scanRepair','扫描修复','重刮错误 NFO、重新探测媒体信息，耗时更长。')}
+    <div class="warn-note" id="scan-repair-warn" style="display:none">本次开启扫描修复：将重刮错误 NFO 并重新探测媒体信息，请先确认媒体目录可写，只读目录会修复失败。</div>
+    ${tri('preserveStrmMediaInfo','保留 STRM 媒体信息','重扫不覆盖已探测到的 STRM 媒体信息（码率/分辨率等）。')}
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">取消</button>
+      <button class="btn" id="scan-ok" onclick="startScan(${id})">确认扫描</button></div>`);
+  const first=document.getElementById('scan-strictScan');if(first)first.focus();
+}
+async function startScan(id){
+  const triVal=f=>{const v=document.getElementById('scan-'+f).value;return v==='on'?true:v==='off'?false:null};
+  const overrides={strictScan:triVal('strictScan'),scanRepair:triVal('scanRepair'),preserveStrmMediaInfo:triVal('preserveStrmMediaInfo')};
+  const btn=document.getElementById('scan-ok');if(btn)btn.disabled=true;
+  try{
+    await api('/api/libraries/'+id+'/scan',{method:'POST',body:JSON.stringify({overrides})});
+    closeModal();toast('扫库已启动');pollScan(id);
+  }catch(e){if(btn)btn.disabled=false;toast(e.message)}
 }
 async function pollScan(id){
   const el=$('#job-'+id);
@@ -996,16 +1379,61 @@ async function pollJob(id,kind){
     await new Promise(r=>setTimeout(r,2000));
   }
 }
-async function delLib(id){
-  confirmDlg('删除媒体库','只删库记录和索引，不删媒体文件。确定？',async()=>{
-    try{await api('/api/libraries/'+id,{method:'DELETE'});toast('已删除');render()}catch(e){toast(e.message)}
+function delLib(id){
+  const l=(window._libs||[]).find(x=>x.id===id)||{};
+  window._delLib={id:id,name:l.name||''};
+  openModal(`<h3 style="margin-top:0">删除媒体库：${esc(l.name||'')}</h3>
+    <p class="muted small">只删库记录和索引，不删媒体文件。请输入库名确认删除（须与库名完全一致）。</p>
+    <label for="del-lib-input">库名</label>
+    <input id="del-lib-input" aria-label="输入库名确认删除" placeholder="${esc(l.name||'')}" autocomplete="off"
+      oninput="checkDelLib()" onkeydown="if(event.key==='Enter'&&!document.getElementById('del-lib-ok').disabled)doDelLib()">
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">取消</button>
+      <button class="btn danger" id="del-lib-ok" disabled onclick="doDelLib()">删除</button></div>`);
+  const input=document.getElementById('del-lib-input');if(input)input.focus();
+}
+function checkDelLib(){
+  const input=document.getElementById('del-lib-input'),btn=document.getElementById('del-lib-ok');
+  if(input&&btn)btn.disabled=input.value!==((window._delLib||{}).name||'');
+}
+async function doDelLib(){
+  const d=window._delLib||{};
+  const input=document.getElementById('del-lib-input');
+  if(!d.id||!input||input.value!==d.name){toast('输入的库名不一致');return}
+  try{await api('/api/libraries/'+d.id,{method:'DELETE'});closeModal();toast('已删除');render()}catch(e){toast(e.message)}
+}
+function libTab(name){
+  document.querySelectorAll('.dlg-tab').forEach(t=>{
+    const on=t.dataset.tab===name;
+    t.classList.toggle('on',on);t.setAttribute('aria-selected',on?'true':'false');
+  });
+  ['basic','options','cover'].forEach(n=>{
+    const p=document.getElementById('lb-panel-'+n);
+    if(p)p.style.display=n===name?'block':'none';
   });
 }
 async function libEditDlg(id){
-  let l={name:'',type:'mixed',mode:'normal',paths:[],scrape_language:''};
-  if(id){l=(window._libs||[]).find(x=>x.id===id)||l}
-  openModal(`<h3 style="margin-top:0">${id?'编辑媒体库':'新建媒体库'}</h3>
-    <label>名称</label><input id="lb-name" value="${esc(l.name)}">
+  let l={name:'',type:'mixed',mode:'normal',paths:[],scrape_language:'',options:defaultLibOptions(),effectiveOptions:{},manual_cover:false,item_count:0,last_scan_at:0};
+  if(id){
+    l=Object.assign(l,(window._libs||[]).find(x=>x.id===id)||{});
+    try{
+      const j=await api('/api/libraries/'+id);
+      l=Object.assign(l,(j&&j.library)||j||{});
+    }catch(e){toast('读取媒体库详情失败，显示列表数据：'+e.message)}
+  }
+  const o=Object.assign(defaultLibOptions(),l.options||{});
+  const eff=l.effectiveOptions||{};
+  // 保存时以打开时的原始 options 为基础，保留未知键
+  window._libEdit={id:id,options:JSON.parse(JSON.stringify(l.options||o)),effective:eff,manual_cover:!!l.manual_cover,name:l.name||''};
+  let dyn={};
+  try{dyn=typeof l.dynamic_rules==='string'?JSON.parse(l.dynamic_rules||'{}'):(l.dynamic_rules||{})}catch(e){dyn={}}
+  openModal(`<h3 style="margin-top:0">${id?'编辑媒体库':'新建媒体库'}${id?'：'+esc(l.name||''):''}</h3>
+    <div class="dlg-tabs" role="tablist" aria-label="媒体库编辑">
+      <button class="dlg-tab on" id="lb-tab-basic" data-tab="basic" role="tab" aria-selected="true" aria-controls="lb-panel-basic" onclick="libTab('basic')">基本</button>
+      <button class="dlg-tab" data-tab="options" role="tab" aria-selected="false" aria-controls="lb-panel-options" onclick="libTab('options')">选项</button>
+      <button class="dlg-tab" data-tab="cover" role="tab" aria-selected="false" aria-controls="lb-panel-cover" onclick="libTab('cover')">封面</button>
+    </div>
+    <div id="lb-panel-basic" role="tabpanel" aria-labelledby="lb-tab-basic">
+    <label>名称</label><input id="lb-name" value="${esc(l.name)}" aria-label="媒体库名称">
     <div class="form-grid">
       <div><label>类型</label><select id="lb-type" onchange="document.getElementById('lb-dyn').style.display=this.value==='dynamic'?'block':'none';document.getElementById('lb-paths-wrap').style.display=this.value==='dynamic'?'none':'block'"><option value="movie" ${l.type==='movie'?'selected':''}>电影</option><option value="series" ${l.type==='series'?'selected':''}>剧集</option><option value="mixed" ${l.type==='mixed'?'selected':''}>混合</option><option value="dynamic" ${l.type==='dynamic'?'selected':''}>动态（按规则组库）</option></select></div>
       <div><label>模式</label><select id="lb-mode"><option value="normal" ${l.mode==='normal'?'selected':''}>正常（可写 NFO）</option><option value="readonly" ${l.mode==='readonly'?'selected':''}>只读（不写媒体目录）</option></select></div>
@@ -1015,17 +1443,25 @@ async function libEditDlg(id){
       <div class="full" id="lb-dyn" style="display:${l.type==='dynamic'?'block':'none'}">
         <label>动态规则</label>
         <div class="form-grid">
-          <div><label>类型</label><select id="lb-dyn-type"><option value="">全部</option><option value="movie">电影</option><option value="series">剧集</option></select></div>
-          <div><label>类型标签（逗号分隔）</label><input id="lb-dyn-genres" placeholder="如 动作,科幻"></div>
-          <div><label>年份从</label><input id="lb-dyn-ymin" type="number" placeholder="如 2000"></div>
-          <div><label>年份到</label><input id="lb-dyn-ymax" type="number" placeholder="如 2025"></div>
-          <div><label>最低评分</label><input id="lb-dyn-rmin" type="number" step="0.1" placeholder="如 7.5"></div>
-          <div><label>评分源</label><select id="lb-dyn-rsrc"><option value="tmdb">TMDB</option><option value="douban">豆瓣</option><option value="mdblist">MDBList</option></select></div>
+          <div><label>类型</label><select id="lb-dyn-type"><option value="" ${!dyn.type?'selected':''}>全部</option><option value="movie" ${dyn.type==='movie'?'selected':''}>电影</option><option value="series" ${dyn.type==='series'?'selected':''}>剧集</option></select></div>
+          <div><label>类型标签（逗号分隔）</label><input id="lb-dyn-genres" placeholder="如 动作,科幻" value="${esc((dyn.genres||[]).join(','))}"></div>
+          <div><label>年份从</label><input id="lb-dyn-ymin" type="number" placeholder="如 2000" value="${dyn.year_min||''}"></div>
+          <div><label>年份到</label><input id="lb-dyn-ymax" type="number" placeholder="如 2025" value="${dyn.year_max||''}"></div>
+          <div><label>最低评分</label><input id="lb-dyn-rmin" type="number" step="0.1" placeholder="如 7.5" value="${dyn.rating_min||''}"></div>
+          <div><label>评分源</label><select id="lb-dyn-rsrc"><option value="tmdb" ${dyn.rating_source==='tmdb'||!dyn.rating_source?'selected':''}>TMDB</option><option value="douban" ${dyn.rating_source==='douban'?'selected':''}>豆瓣</option><option value="mdblist" ${dyn.rating_source==='mdblist'?'selected':''}>MDBList</option></select></div>
         </div>
         <div class="row" style="margin-top:8px"><button class="btn secondary sm" onclick="dynPreview()">预览</button><span id="lb-dyn-note" class="tiny muted"></span></div>
       </div>
     </div>
+    ${id?`<div class="tiny muted" style="margin-top:14px"><span class="num">${(l.item_count||0).toLocaleString()}</span> 项 · 上次扫描：<span title="${l.last_scan_at?esc(fmtTime(l.last_scan_at)):''}">${esc(fmtRelTime(l.last_scan_at))}${l.last_scan_at?'（'+esc(fmtTime(l.last_scan_at))+'）':''}</span>${isReadonlyLib(l)?' · <span class="badge warn">只读</span>':''}${l.manual_cover?' · <span class="badge blue">手动封面</span>':''}</div>
+    <h3 style="margin:18px 0 10px">最近扫描记录</h3><div id="lb-scan-runs"><span class="muted small">加载中…</span></div>`:''}
+    </div>
+    <div id="lb-panel-options" role="tabpanel" aria-label="媒体库选项" style="display:none">${libOptionsHTML(o,eff)}</div>
+    <div id="lb-panel-cover" role="tabpanel" aria-label="媒体库封面" style="display:none">${libCoverHTML(l,id)}</div>
     <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">取消</button><button class="btn" onclick="saveLib(${id})">保存</button></div>`);
+  $('#modal').style.maxWidth='780px';
+  if(id)loadScanRuns(id,'lb-scan-runs',5);
+  const tab=document.getElementById('lb-tab-basic');if(tab)tab.focus();
 }
 async function dirPicker(path){
   const el=$('#dirpick');if(!el)return;
@@ -1053,13 +1489,16 @@ async function dynPreview(){
   }catch(e){toast(e.message)}
 }
 async function saveLib(id){
-  const body={name:$('#lb-name').value,type:$('#lb-type').value,mode:$('#lb-mode').value,scrape_language:$('#lb-lang').value,paths:$('#lb-paths').value.split('\n').map(s=>s.trim()).filter(Boolean)};
-  if(body.type==='dynamic'){body.dynamic_rules=dynRulesFromForm();body.paths=[]}
   try{
+    const body={name:$('#lb-name').value,type:$('#lb-type').value,mode:$('#lb-mode').value,scrape_language:$('#lb-lang').value,paths:$('#lb-paths').value.split('\n').map(s=>s.trim()).filter(Boolean),options:collectLibOptions()};
+    if(body.type==='dynamic'){body.dynamic_rules=dynRulesFromForm();body.paths=[]}
     if(id)await api('/api/libraries/'+id,{method:'PUT',body:JSON.stringify(body)});
     else await api('/api/libraries',{method:'POST',body:JSON.stringify(body)});
     closeModal();toast('已保存');render();
-  }catch(e){toast(e.message)}
+  }catch(e){
+    if(e.opt)libTab('options');
+    toast(e.message);
+  }
 }
 async function admMetadata(c){
   c.innerHTML=`${pageHead('元数据','刮削和评分源的密钥只存服务器，页面不回显明文。')}
@@ -1261,8 +1700,8 @@ async function admScheduler(c){
       <button class="btn secondary sm" onclick="taskDlg(${t.id})">编辑</button>
       <button class="btn danger-soft sm" onclick="delTask(${t.id})">删</button></td></tr>`).join('')}</table>`:'<span class="muted small">没有任务</span>';
     const r=await api('/api/admin/tasks/runs');const runs=r.runs||[];
-    $('#runlist').innerHTML=runs.length?`<table><tr><th>开始</th><th>状态</th><th>结果</th></tr>${
-      runs.map(x=>`<tr><td class="tiny muted">${fmtTime(x.started_at)}</td><td>${x.status==='done'?'<span class="badge ok">完成</span>':x.status==='failed'?'<span class="badge danger">失败</span>':'<span class="badge warn">运行中</span>'}</td><td class="tiny">${esc(x.message)}</td></tr>`).join('')}</table>`:'<span class="muted small">暂无运行记录</span>';
+    $('#runlist').innerHTML=runs.length?`<table><tr><th>开始</th><th>状态</th><th>进度</th><th>结果</th><th></th></tr>${
+      runs.map(x=>`<tr><td class="tiny muted">${fmtTime(x.started_at)}</td><td>${x.status==='done'?'<span class="badge ok">完成</span>':x.status==='failed'?'<span class="badge danger">失败</span>':x.status==='cancelled'?'<span class="badge">已取消</span>':'<span class="badge warn">运行中</span>'}</td><td class="num">${x.progress||0}%</td><td class="tiny">${esc(x.message)}</td><td>${x.status==='running'?`<button class="btn danger-soft sm" onclick="cancelRun(${x.id})">取消</button>`:''}</td></tr>`).join('')}</table>`:'<span class="muted small">暂无运行记录</span>';
   }catch(e){$('#tasklist').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 function taskDlg(id){
@@ -1291,7 +1730,8 @@ async function saveTask(id){
     closeModal();toast('已保存');render();
   }catch(e){toast(e.message)}
 }
-async function runTask(id){try{await api('/api/admin/tasks/'+id+'/run',{method:'POST'});toast('已开始')}catch(e){toast(e.message)}}
+async function runTask(id){try{await api('/api/admin/tasks/'+id+'/run',{method:'POST'});toast('已开始');setTimeout(render,600)}catch(e){toast(e.message)}}
+async function cancelRun(id){try{await api('/api/admin/tasks/runs/'+id+'/cancel',{method:'POST'});toast('已请求取消');setTimeout(render,800)}catch(e){toast(e.message)}}
 async function delTask(id){confirmDlg('删除任务','确定删除？',async()=>{try{await api('/api/admin/tasks/'+id,{method:'DELETE'});render()}catch(e){toast(e.message)}})}
 async function admBackup(c){
   c.innerHTML=`${pageHead('备份','配置和数据库一起备份，还原分阶段、重启后生效。')}

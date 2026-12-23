@@ -83,8 +83,11 @@ func stripSummaryPaths(items []library.ItemSummary, u *auth.User) {
 }
 
 // hideDetailPaths strips real file paths from a web item detail for
-// non-admin users (Emby surface already only exposes base names).
-func hideDetailPaths(d *library.ItemDetail, u *auth.User) {
+// non-admin users. The strm target is governed by the library's
+// hideStrmUrl option: hidden from non-admins only when it is on;
+// admins always see it. Local paths are always reduced to base names
+// for non-admins.
+func hideDetailPaths(d *library.ItemDetail, u *auth.User, hideStrmURL bool) {
 	if u != nil && u.IsAdmin {
 		return
 	}
@@ -93,7 +96,9 @@ func hideDetailPaths(d *library.ItemDetail, u *auth.User) {
 	}
 	for i := range d.Files {
 		d.Files[i].Path = filepath.Base(d.Files[i].Path)
-		d.Files[i].StrmTarget = ""
+		if hideStrmURL {
+			d.Files[i].StrmTarget = ""
+		}
 	}
 	for i := range d.Children {
 		if d.Children[i].Path != "" {

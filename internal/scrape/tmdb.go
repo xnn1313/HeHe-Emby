@@ -19,8 +19,21 @@ type Client struct {
 	imageBase string
 	apiKey    string
 	language  string
-	http      *http.Client
-	lastReq   time.Time
+	// Batch-2 library options: region (metadataCountry) rides on
+	// every request; imageLanguage drives include_image_language
+	// ("none" = textless only, "" = follow language).
+	region        string
+	imageLanguage string
+	http          *http.Client
+	lastReq       time.Time
+}
+
+// withLanguage returns a copy of the client speaking another
+// language (titleLanguage title fetch).
+func (c *Client) withLanguage(lang string) *Client {
+	cp := *c
+	cp.language = lang
+	return &cp
 }
 
 // NewClient builds a TMDB client. Base URLs can be overridden with
@@ -65,6 +78,9 @@ func (c *Client) get(path string, params url.Values, out any) error {
 		params = url.Values{}
 	}
 	params.Set("language", c.language)
+	if c.region != "" {
+		params.Set("region", c.region)
+	}
 	u := c.base + path + "?" + params.Encode()
 	req, err := http.NewRequest("GET", u, nil)
 	if err != nil {
@@ -340,7 +356,16 @@ type ImagesResponse struct {
 // including textless (null-language) art.
 func (c *Client) Images(kind string, id int) (*ImagesResponse, error) {
 	var out ImagesResponse
-	p := url.Values{"include_image_language": {"null," + c.language + ",en"}}
+	langs := "null," + c.language + ",en"
+	switch c.imageLanguage {
+	case "none":
+		langs = "null" // textless art only
+	case "":
+		// follow metadata language (default above)
+	default:
+		langs = "null," + c.imageLanguage + "," + c.language + ",en"
+	}
+	p := url.Values{"include_image_language": {langs}}
 	if err := c.get(fmt.Sprintf("/%s/%d/images", kind, id), p, &out); err != nil {
 		return nil, err
 	}

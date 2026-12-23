@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"hehe-emby/internal/library"
@@ -59,6 +60,12 @@ func TestDetectSeason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Batch 2: fingerprint detection is opt-in per library.
+	opts := library.DefaultLibraryOptions()
+	opts.MarkerDetection = true
+	if err := lib.SetLibraryOptions(l.ID, opts); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := lib.ScanLibrary(l.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -98,5 +105,55 @@ func TestDetectSeason(t *testing.T) {
 	}
 	if !foundIntro {
 		t.Fatal("no intro marker found")
+	}
+}
+
+// Batch 2: markerDetection=false (default) keeps seasons out of the
+// detection queue; markersEnabled=false does too.
+func TestDetectSeasonGate(t *testing.T) {
+	if !Available() {
+		t.Skip("ffmpeg not available")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	lib := library.NewService(store.NewHolder(st))
+	sd := filepath.Join(dir, "media", "Show (2024)", "Season 1")
+	os.MkdirAll(sd, 0o755)
+	os.WriteFile(filepath.Join(sd, "Show.S01E01.mkv"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(sd, "Show.S01E02.mkv"), []byte("x"), 0o644)
+	l, err := lib.CreateLibrary("Shows", "series", "normal", []string{filepath.Join(dir, "media")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.ScanLibrary(l.ID); err != nil {
+		t.Fatal(err)
+	}
+	items, _, _ := lib.ListItems(library.ListQuery{LibraryID: l.ID})
+	series, err := lib.GetItem(items[0].ID, 0)
+	if err != nil || len(series.Children) != 1 {
+		t.Fatalf("series = %+v %v", series, err)
+	}
+	seasonID := series.Children[0].ID
+	svc := NewService(lib, nil)
+	if _, err := svc.DetectSeason(seasonID); err == nil ||
+		!strings.Contains(err.Error(), "marker detection disabled") {
+		t.Fatalf("default gate = %v", err)
+	}
+	// Manual admin action bypasses the markerDetection queue gate.
+	if _, err := svc.DetectSeasonManual(seasonID); err != nil &&
+		strings.Contains(err.Error(), "marker detection disabled") {
+		t.Fatalf("manual bypass blocked by gate = %v", err)
+	}
+	opts := library.DefaultLibraryOptions()
+	opts.MarkerDetection = true
+	opts.MarkersEnabled = false
+	lib.SetLibraryOptions(l.ID, opts)
+	if _, err := svc.DetectSeason(seasonID); err == nil ||
+		!strings.Contains(err.Error(), "marker detection disabled") {
+		t.Fatalf("markersEnabled gate = %v", err)
 	}
 }

@@ -75,6 +75,15 @@ func TestBatch1ClientFlow(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
+	// Batch 2: strm target hiding is the library's hideStrmUrl
+	// option; enable it so the privacy assertions below apply.
+	if c, out := do(t, h, "PUT", "/api/libraries/1", map[string]any{
+		"name": "All", "type": "mixed", "mode": "normal", "paths": []string{media},
+		"options": map[string]any{"hideStrmUrl": true},
+	}, adminToken); c != 200 {
+		t.Fatalf("enable hideStrmUrl = %d %v", c, out)
+	}
+
 	// Login as non-admin viewer.
 	rec := doRaw(t, h, "POST", "/emby/Users/AuthenticateByName",
 		map[string]any{"Username": "viewer", "Pw": "secret2"}, nil)

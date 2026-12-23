@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -50,7 +51,7 @@ func testHandlerWithLibrary(t *testing.T) (http.Handler, string, *library.Servic
 	libSvc := library.NewService(holder)
 	libSvc.ImageCacheDir = filepath.Join(dir, "imgcache")
 	scrapeSvc := scrape.NewService(holder, libSvc, filepath.Join(dir, "metadata"), nil)
-	schedSvc := scheduler.NewService(holder, func(kind string, libraryID int64) (string, error) {
+	schedSvc := scheduler.NewService(holder, func(ctx context.Context, kind string, libraryID int64, progress func(int)) (string, error) {
 		return "ok " + kind, nil
 	}, nil)
 	backupSvc := backup.NewService(dir, "test", func(tmpPath string) (string, error) {

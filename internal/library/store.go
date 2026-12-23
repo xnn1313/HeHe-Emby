@@ -23,6 +23,9 @@ type Service struct {
 	ImageCacheDir string
 	// ImageCacheMaxMB caps the image cache size (0 = 512 MB).
 	ImageCacheMaxMB int
+	// scanPrepHook, when set, runs inside each parallel scan-prep
+	// task (test observability for scanConcurrency).
+	scanPrepHook func()
 }
 
 // NewService creates the library service.
@@ -101,14 +104,92 @@ func (s *Service) createLibrary(name, typ, mode string, paths []string, dynamicR
 	return s.GetLibrary(id)
 }
 
-// GetLibrary returns one library with paths and item count.
-func (s *Service) GetLibrary(id int64) (*Library, error) {
-	var l Library
-	err := s.db().QueryRow(`SELECT id, name, type, mode, sort_order, scrape_language, dynamic_rules, cover_style, created_at FROM libraries WHERE id = ?`, id).
-		Scan(&l.ID, &l.Name, &l.Type, &l.Mode, &l.SortOrder, &l.ScrapeLanguage, &l.DynamicRules, &l.CoverStyle, &l.CreatedAt)
+// fillOptions parses a library's stored options_json into Options /
+// EffectiveOptions. The mode column is authoritative for
+// metadataMode on read. Unparseable stored JSON falls back to
+// defaults (never breaks library reads).
+func (s *Service) globalLanguage() string {
+	lang, _ := s.store.Get().GetSetting("tmdb_language")
+	return lang
+}
+
+func (s *Service) fillOptions(l *Library, optionsJSON, globalLang string) {
+	opts, err := ParseLibraryOptions(optionsJSON)
+	if err != nil {
+		opts = DefaultLibraryOptions()
+	}
+	if l.Mode == "normal" || l.Mode == "readonly" {
+		opts.MetadataMode = l.Mode
+	}
+	l.Options = opts
+	l.EffectiveOptions = opts.Effective(globalLang, l.ScrapeLanguage)
+}
+
+// SetLibraryOptions validates and persists a library's options,
+// syncing metadataMode back into the mode column.
+func (s *Service) SetLibraryOptions(id int64, opts LibraryOptions) error {
+	if err := opts.Validate(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(opts)
+	if err != nil {
+		return err
+	}
+	_, err = s.db().Exec(`UPDATE libraries SET options_json = ?, mode = ? WHERE id = ?`,
+		string(raw), opts.MetadataMode, id)
+	return err
+}
+
+// SetManualCover flags/unflags a manually uploaded library cover.
+func (s *Service) SetManualCover(id int64, manual bool) error {
+	_, err := s.db().Exec(`UPDATE libraries SET manual_cover = ? WHERE id = ?`, boolInt(manual), id)
+	return err
+}
+
+// ScanRuns returns the most recent scan_runs rows for a library,
+// newest first (limit <= 0 means 20).
+func (s *Service) ScanRuns(libraryID int64, limit int) ([]ScanRun, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.db().Query(`SELECT id, library_id, started_at, finished_at, added, updated, deleted, errors, status
+		FROM scan_runs WHERE library_id = ? ORDER BY id DESC LIMIT ?`, libraryID, limit)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
+	out := []ScanRun{}
+	for rows.Next() {
+		var r ScanRun
+		if err := rows.Scan(&r.ID, &r.LibraryID, &r.StartedAt, &r.FinishedAt,
+			&r.Added, &r.Updated, &r.Deleted, &r.Errors, &r.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// lastScanAtSQL is the last finished scan time for a library row
+// aliased as libraries: scan_runs first, legacy scans as fallback.
+const lastScanAtSQL = `COALESCE(
+	(SELECT MAX(finished_at) FROM scan_runs WHERE library_id = libraries.id AND finished_at > 0),
+	(SELECT MAX(finished_at) FROM scans WHERE library_id = libraries.id AND finished_at > 0), 0)`
+
+// GetLibrary returns one library with paths and item count.
+func (s *Service) GetLibrary(id int64) (*Library, error) {
+	var l Library
+	var optionsJSON string
+	var manualCover int
+	err := s.db().QueryRow(`SELECT id, name, type, mode, sort_order, scrape_language, dynamic_rules, cover_style, created_at,
+		options_json, manual_cover, `+lastScanAtSQL+` FROM libraries WHERE id = ?`, id).
+		Scan(&l.ID, &l.Name, &l.Type, &l.Mode, &l.SortOrder, &l.ScrapeLanguage, &l.DynamicRules, &l.CoverStyle, &l.CreatedAt,
+			&optionsJSON, &manualCover, &l.LastScanAt)
+	if err != nil {
+		return nil, err
+	}
+	l.ManualCover = manualCover == 1
+	s.fillOptions(&l, optionsJSON, s.globalLanguage())
 	rows, err := s.db().Query(`SELECT path FROM library_paths WHERE library_id = ? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
@@ -134,17 +215,24 @@ func (s *Service) GetLibrary(id int64) (*Library, error) {
 // Dynamic libraries still count via their rules (one query each;
 // there are only ever a handful).
 func (s *Service) ListLibraries() ([]Library, error) {
-	rows, err := s.db().Query(`SELECT id, name, type, mode, sort_order, scrape_language, dynamic_rules, cover_style, created_at FROM libraries ORDER BY sort_order, id`)
+	globalLang := s.globalLanguage()
+	rows, err := s.db().Query(`SELECT id, name, type, mode, sort_order, scrape_language, dynamic_rules, cover_style, created_at,
+		options_json, manual_cover, ` + lastScanAtSQL + ` FROM libraries ORDER BY sort_order, id`)
 	if err != nil {
 		return nil, err
 	}
 	out := []Library{}
 	for rows.Next() {
 		var l Library
-		if err := rows.Scan(&l.ID, &l.Name, &l.Type, &l.Mode, &l.SortOrder, &l.ScrapeLanguage, &l.DynamicRules, &l.CoverStyle, &l.CreatedAt); err != nil {
+		var optionsJSON string
+		var manualCover int
+		if err := rows.Scan(&l.ID, &l.Name, &l.Type, &l.Mode, &l.SortOrder, &l.ScrapeLanguage, &l.DynamicRules, &l.CoverStyle, &l.CreatedAt,
+			&optionsJSON, &manualCover, &l.LastScanAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		l.ManualCover = manualCover == 1
+		s.fillOptions(&l, optionsJSON, globalLang)
 		out = append(out, l)
 	}
 	rows.Close()
@@ -618,7 +706,15 @@ func (s *Service) ListItems(q ListQuery) ([]ItemSummary, int, error) {
 				break
 			}
 		}
-		merged, alsoIn := mergeByTMDB(items)
+		// Legacy Merge:true with neither gate set collapses both
+		// same-library and cross-library duplicates (pre-batch-2
+		// behavior); the web layer sets the gates from library
+		// options (enableMerge / mergeSame).
+		cross, same := q.MergeCross, q.MergeSame
+		if !cross && !same {
+			cross, same = true, true
+		}
+		merged, alsoIn := mergeByTMDB(items, cross, same)
 		total := len(merged)
 		if q.Limit < 0 {
 			return []ItemSummary{}, total, nil
@@ -801,9 +897,12 @@ func (s *Service) PersonVisible(personID int64, visible []int64, restricted bool
 	return err == nil && n > 0
 }
 
-// mergeByTMDB collapses items sharing a non-empty TMDB id (same type),
-// keeping the first and recording the other items' library ids.
-func mergeByTMDB(items []*Item) ([]*Item, map[int64][]int64) {
+// mergeByTMDB collapses items sharing a non-empty TMDB id (same
+// type), keeping the first and recording the other items' library
+// ids. cross collapses duplicates from other libraries
+// (enableMerge), same collapses duplicates within one library
+// (mergeSame); a duplicate that neither gate covers stays listed.
+func mergeByTMDB(items []*Item, cross, same bool) ([]*Item, map[int64][]int64) {
 	seen := map[string]*Item{}
 	alsoIn := map[int64][]int64{}
 	out := []*Item{}
@@ -814,9 +913,14 @@ func mergeByTMDB(items []*Item) ([]*Item, map[int64][]int64) {
 		}
 		key := it.Type + "|" + it.TmdbID
 		if first, ok := seen[key]; ok {
-			if it.LibraryID != first.LibraryID {
-				alsoIn[first.ID] = append(alsoIn[first.ID], it.LibraryID)
+			sameLib := it.LibraryID == first.LibraryID
+			if (sameLib && same) || (!sameLib && cross) {
+				if !sameLib {
+					alsoIn[first.ID] = append(alsoIn[first.ID], it.LibraryID)
+				}
+				continue
 			}
+			out = append(out, it)
 			continue
 		}
 		seen[key] = it
@@ -852,6 +956,14 @@ func (s *Service) GetItem(id, userID int64) (*ItemDetail, error) {
 			}
 		}
 		rows.Close()
+	}
+	// Multi-version order follows the library's versionSort option;
+	// Files[0] is the default version everywhere (detail DTO,
+	// PlaybackInfo MediaSources, stream default).
+	if len(d.Files) > 1 {
+		if lib, err := s.GetLibrary(it.LibraryID); err == nil {
+			SortItemFiles(d.Files, lib.Options)
+		}
 	}
 	irows, err := s.db().Query(`SELECT DISTINCT type FROM item_images WHERE item_id = ?`, id)
 	if err == nil {
