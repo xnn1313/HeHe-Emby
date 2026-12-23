@@ -17,7 +17,6 @@ import (
 	"hehe-emby/internal/activity"
 	"hehe-emby/internal/auth"
 	"hehe-emby/internal/library"
-	"hehe-emby/internal/notify"
 	"hehe-emby/internal/playstate"
 
 	"bytes"
@@ -284,6 +283,8 @@ func (s *server) embyAuthenticateByName(w http.ResponseWriter, r *http.Request) 
 	if !s.loginGate(w, r, token, user, deviceID) {
 		return
 	}
+	s.emit(activity.TypeAuthLoginSuccess, "", user.Name, s.clientIP(r),
+		map[string]any{"user_id": user.ID, "ip": s.clientIP(r), "client": embyAuthField(r, "Client")})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"User":        embyUserDTO(user),
 		"AccessToken": token,
@@ -1671,6 +1672,7 @@ type embySessionReport struct {
 	MediaSourceId string `json:"MediaSourceId"`
 	PositionTicks int64  `json:"PositionTicks"`
 	PlaySessionId string `json:"PlaySessionId"`
+	IsPaused      bool   `json:"IsPaused"`
 }
 
 // embySessionReport handles Playing (mode 1), Progress (0) and Stopped (2).
@@ -1705,29 +1707,32 @@ func (s *server) embySessionReport(w http.ResponseWriter, r *http.Request, mode 
 		}
 		if !s.deps.PlayState.Track(playstate.Entry{
 			UserID: user.ID, UserName: user.Name, ItemID: itemID, ItemName: name, SessionID: sessionKey,
+			PositionTicks: req.PositionTicks, Client: embyAuthField(r, "Client"),
+			Device: embyAuthField(r, "Device"),
 		}, user.MaxConcurrent) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "concurrent playback limit reached"})
 			return
 		}
 		s.emit(activity.TypePlaybackStart, activity.SeverityInfo, user.Name,
 			"item:"+strconv.FormatInt(itemID, 10),
-			map[string]any{"item_id": itemID, "item_name": name, "user_id": user.ID})
-		if s.deps.Notify != nil {
-			s.deps.Notify.Notify(notify.EventPlaybackStart, "开始播放", user.Name+" 正在播放 "+name)
-		}
+			map[string]any{"item_id": itemID, "name": name, "user_id": user.ID,
+				"client": embyAuthField(r, "Client")})
 	}
 	if mode == 0 {
 		// Refresh the TTL so long playbacks aren't expired mid-stream;
 		// registers the session if Playing was missed.
 		s.deps.PlayState.Track(playstate.Entry{
 			UserID: user.ID, UserName: user.Name, ItemID: itemID, SessionID: sessionKey,
+			PositionTicks: req.PositionTicks, Paused: req.IsPaused,
+			Client: embyAuthField(r, "Client"), Device: embyAuthField(r, "Device"),
 		}, user.MaxConcurrent)
 	}
 	if mode == 2 {
 		s.deps.PlayState.Untrack(user.ID, sessionKey)
-		if s.deps.Notify != nil {
-			s.deps.Notify.Notify(notify.EventPlaybackStop, "播放结束", user.Name+" 停止播放 "+req.ItemId)
-		}
+		s.emit(activity.TypePlaybackStop, "", user.Name,
+			"item:"+strconv.FormatInt(itemID, 10),
+			map[string]any{"item_id": itemID, "user_id": user.ID,
+				"position_ticks": req.PositionTicks})
 	}
 	var played *bool
 	if mode == 2 && req.PositionTicks > 0 {
@@ -1861,5 +1866,7 @@ func (s *server) deleteItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("item deleted", "id", id, "deep", deep)
+	s.emit(activity.TypeItemDeleted, "", actorName(r), "item:"+strconv.FormatInt(id, 10),
+		map[string]any{"item_id": id, "deep": deep})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "deep": deep})
 }

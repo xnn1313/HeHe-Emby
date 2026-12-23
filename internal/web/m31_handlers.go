@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"hehe-emby/internal/activity"
 	"hehe-emby/internal/library"
 )
 
@@ -74,9 +75,16 @@ func (s *server) identifyApply(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.deps.Scrape.IdentifyApply(id, req.TMDBID)
 	if err != nil {
+		s.emit(activity.TypeMetadataScrapeFailed, "", actorName(r),
+			"item:"+strconv.FormatInt(id, 10),
+			map[string]any{"item_id": id, "provider": "tmdb", "error": err.Error()})
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	s.emit(activity.TypeItemIdentified, "", actorName(r),
+		"item:"+strconv.FormatInt(id, 10),
+		map[string]any{"item_id": id, "name": res.Name, "provider": "tmdb",
+			"provider_id": strconv.Itoa(req.TMDBID)})
 	writeJSON(w, http.StatusOK, res)
 }
 

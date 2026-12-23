@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"hehe-emby/internal/activity"
+	"hehe-emby/internal/display"
 	"hehe-emby/internal/library"
 )
 
@@ -43,6 +45,27 @@ func (s *server) listLibraries(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out = append(out, l)
+	}
+	// Batch 6: personal OrderedViews order (Configuration), unlisted keep global order.
+	if user != nil {
+		if ov, ok := user.Configuration["OrderedViews"].([]any); ok && len(ov) > 0 {
+			ids := make([]string, 0, len(out))
+			byID := map[string]library.Library{}
+			for _, l := range out {
+				id := strconv.FormatInt(l.ID, 10)
+				ids = append(ids, id)
+				byID[id] = l
+			}
+			want := make([]string, 0, len(ov))
+			for _, v := range ov {
+				want = append(want, fmt.Sprint(v))
+			}
+			ordered := display.OrderLibraries(ids, want)
+			out = out[:0]
+			for _, id := range ordered {
+				out = append(out, byID[id])
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"libraries": out})
 }
@@ -106,6 +129,8 @@ func (s *server) createLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.log.Info("dynamic library created", "name", lib.Name)
+		s.emit(activity.TypeLibraryCreated, "", actorName(r), lib.Name,
+			map[string]any{"library_id": lib.ID, "name": lib.Name})
 		writeJSON(w, http.StatusOK, map[string]any{"library": lib})
 		return
 	}
@@ -121,6 +146,8 @@ func (s *server) createLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("library created", "name", lib.Name, "type", lib.Type, "mode", lib.Mode)
+	s.emit(activity.TypeLibraryCreated, "", actorName(r), lib.Name,
+		map[string]any{"library_id": lib.ID, "name": lib.Name})
 	writeJSON(w, http.StatusOK, map[string]any{"library": lib})
 }
 
@@ -180,6 +207,8 @@ func (s *server) updateLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	lib, _ = s.deps.Library.GetLibrary(id)
 	s.log.Info("library updated", "id", lib.ID, "name", lib.Name)
+	s.emit(activity.TypeLibraryUpdated, "", actorName(r), lib.Name,
+		map[string]any{"library_id": lib.ID, "name": lib.Name})
 	writeJSON(w, http.StatusOK, map[string]any{"library": lib})
 }
 
@@ -189,10 +218,17 @@ func (s *server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
 		return
 	}
+	lib, _ := s.deps.Library.GetLibrary(id)
 	if err := s.deps.Library.DeleteLibrary(id); err != nil {
 		writeErr(w, err)
 		return
 	}
+	name := ""
+	if lib != nil {
+		name = lib.Name
+	}
+	s.emit(activity.TypeLibraryDeleted, "", actorName(r), name,
+		map[string]any{"library_id": id, "name": name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -302,6 +338,7 @@ func (s *server) runScanMode(key string, fn func() (*library.Scan, error), refre
 	s.scanning[key] = true
 	s.scanMu.Unlock()
 	go func() {
+		s.emit(activity.TypeLibraryScanStarted, "", "system", key, map[string]any{"key": key})
 		scan, err := fn()
 		// Release the scan slot before probing: a long ffprobe pass must
 		// not block the next scan of this library.
@@ -310,6 +347,8 @@ func (s *server) runScanMode(key string, fn func() (*library.Scan, error), refre
 		s.scanMu.Unlock()
 		if err != nil {
 			s.log.Error("scan failed", "key", key, "err", err)
+			s.emit(activity.TypeLibraryScanFailed, "", "system", key,
+				map[string]any{"key": key, "error": err.Error()})
 			return
 		}
 		s.log.Info("scan finished", "key", key, "status", scan.Status,
@@ -318,6 +357,16 @@ func (s *server) runScanMode(key string, fn func() (*library.Scan, error), refre
 			"library:"+strconv.FormatInt(scan.LibraryID, 10),
 			map[string]any{"library_id": scan.LibraryID, "added": scan.Added,
 				"updated": scan.Updated, "removed": scan.Removed, "status": scan.Status})
+		if scan.Added > 0 {
+			s.emit(activity.TypeItemAdded, "", "system",
+				"library:"+strconv.FormatInt(scan.LibraryID, 10),
+				map[string]any{"library_id": scan.LibraryID, "count": scan.Added})
+		}
+		if scan.Updated > 0 {
+			s.emit(activity.TypeItemUpdated, "", "system",
+				"library:"+strconv.FormatInt(scan.LibraryID, 10),
+				map[string]any{"library_id": scan.LibraryID, "count": scan.Updated})
+		}
 		// Auto-probe media info for newly scanned files so players get
 		// real codec/duration/bitrate without a manual probe run. Only
 		// when the scan actually added/updated files.
@@ -370,7 +419,7 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, err)
 				return
 			}
-			stripSummaryPaths(items, currentUser(r))
+			stripSummaryPaths(items, currentUser(r), s.browseSettings().HidePathNonAdmin)
 			writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 			return
 		}
@@ -395,7 +444,7 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	stripSummaryPaths(items, currentUser(r))
+	stripSummaryPaths(items, currentUser(r), s.browseSettings().HidePathNonAdmin)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 }
 
@@ -421,7 +470,7 @@ func (s *server) getItem(w http.ResponseWriter, r *http.Request) {
 	if lib, err := s.deps.Library.GetLibrary(detail.LibraryID); err == nil {
 		hideStrm = lib.Options.HideStrmURL
 	}
-	hideDetailPaths(detail, currentUser(r), hideStrm)
+	hideDetailPaths(detail, currentUser(r), hideStrm, s.browseSettings().HidePathNonAdmin)
 	writeJSON(w, http.StatusOK, map[string]any{"item": detail})
 }
 
@@ -437,7 +486,7 @@ func (s *server) searchHints(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	stripSummaryPaths(items, currentUser(r))
+	stripSummaryPaths(items, currentUser(r), s.browseSettings().HidePathNonAdmin)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "people": people})
 }
 
@@ -532,12 +581,9 @@ func (s *server) itemImage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, path, http.StatusFound)
 		return
 	}
-	maxWidth, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
-	if maxWidth > 0 {
-		format := r.URL.Query().Get("format")
-		if format == "" && strings.Contains(r.Header.Get("Accept"), "image/webp") {
-			format = "webp"
-		}
+	qw, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
+	maxWidth, format := display.EffectiveImageParams(s.browseSettings(), qw, r.Header.Get("Accept"), r.URL.Query().Get("format"))
+	if maxWidth > 0 || format == "webp" {
 		if resized, err := s.deps.Library.ResizedImage(path, maxWidth, format); err == nil {
 			path = resized
 		}
