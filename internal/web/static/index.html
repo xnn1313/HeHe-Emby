@@ -239,6 +239,33 @@ video{width:100%;background:#000;border-radius:var(--r-sm)}
 .cover-prev{max-width:100%;width:100%;max-height:320px;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:var(--input-soft);display:block}
 #toast{white-space:normal;text-align:center;line-height:1.45}
 @media(max-width:900px){.dlg-tab{padding:9px 10px;flex:1}.opt-head{align-items:flex-start}#modal{padding:18px 16px}}
+/* cover page (Nova-style) */
+.seg{display:inline-flex;gap:2px;background:var(--input-soft);border:1px solid var(--line);border-radius:10px;padding:3px;flex-wrap:wrap}
+.seg button{border:0;background:none;padding:7px 14px;border-radius:7px;font-size:14px;color:var(--ink2)}
+.seg button.on{background:var(--card);color:var(--blue);font-weight:650;box-shadow:var(--shadow)}
+.seg button:disabled{opacity:.45;cursor:not-allowed}
+.cv-tabs{margin-bottom:16px}
+.cv-layout{display:grid;grid-template-columns:250px minmax(300px,1fr) 340px;gap:16px;align-items:start}
+.cv-col-list{max-height:78vh;overflow-y:auto}
+.cv-col-list h4,.cv-col-params h4{margin:16px 0 8px;font-size:13px;color:var(--ink3)}
+.cv-style-item{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;padding:8px;border-radius:9px;text-align:left}
+.cv-style-item:hover{background:var(--bg)}
+.cv-style-item.on{background:var(--blue-soft)}
+.cv-style-name{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv-swatch{width:30px;height:42px;border-radius:5px;flex:none;background:linear-gradient(160deg,#24344d,#101418);border:1px solid var(--line)}
+.cv-preview{text-align:center;margin:14px 0}
+.cv-preview img{max-width:100%;max-height:56vh;border-radius:12px;box-shadow:var(--shadow)}
+.cv-col-params{max-height:78vh;overflow-y:auto}
+.cv-group{border-top:1px solid var(--line);padding:6px 0}
+.cv-group>summary{cursor:pointer;font-weight:650;font-size:14.5px;padding:8px 0;list-style:none}
+.cv-lib-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+.cv-lib-card.on{border-color:var(--blue)}
+.cv-lib-head{display:flex;gap:12px;align-items:center;width:100%;border:0;background:none;text-align:left;padding:0}
+.cv-lib-head img{width:64px;height:96px;object-fit:cover;border-radius:8px;flex:none}
+.cv-lib-empty{width:64px;height:96px;flex:none;display:flex;align-items:center;justify-content:center;background:var(--skeleton);border-radius:8px;color:var(--ink3);font-size:12px}
+.cv-progress{height:8px;background:var(--skeleton);border-radius:99px;overflow:hidden;margin-top:10px}
+.cv-progress>div{height:100%;background:var(--grad);transition:width .4s var(--ease)}
+@media(max-width:1100px){.cv-layout{grid-template-columns:1fr}.cv-col-list,.cv-col-params{max-height:none}}
 </style>
 </head>
 <body>
@@ -453,7 +480,7 @@ function renderShell(parts,query){
     <button class="${page==='profile'?'active':''}" onclick="nav('/profile')">${ico('user')}我的</button>
     ${isAdmin?`<button class="${page==='admin'?'active':''}" onclick="nav('/admin/dashboard')">${ico('gauge')}管理</button>`:''}
   </nav>`;
-  if(isAdmin)api('/api/admin/pending-identification?limit=1').then(j=>{
+  if(isAdmin)api('/api/admin/scrape/unmatched?limit=1').then(j=>{
     const el=document.getElementById('nav-pending-cnt');
     if(el&&j.total>0){el.textContent=j.total;el.style.display=''}
   }).catch(()=>{});
@@ -710,7 +737,7 @@ async function pageHome(c){
       api('/emby/Users/'+me.id+'/Items/Latest?Limit=12').catch(()=>[]),
       api('/emby/Shows/NextUp?UserId='+me.id+'&Limit=12').catch(()=>({Items:[]})),
       api('/System/Info/Public').catch(()=>({})),
-      isAdmin?api('/api/admin/pending-identification?limit=1').catch(()=>null):Promise.resolve(null)
+      isAdmin?api('/api/admin/scrape/unmatched?limit=1').catch(()=>null):Promise.resolve(null)
     ]);
     if(!browseCache)await loadBrowse();
     const bw=browseCache||{};
@@ -724,7 +751,7 @@ async function pageHome(c){
     let html=heroHTML(window._heroItems)+'<div class="stat-grid">'
       +(bw.homeCountMode==='none'?stat('film','媒体库',ls.length,'计数已隐藏'):stat('film','媒体条目',totalItems.toLocaleString(),ls.length?esc(ls.map(l=>l.name+' '+(l.item_count||0).toLocaleString()).join(' · ')) :'还没有媒体库'))
       +(isAdmin
-        ?stat('help','待识别',pending?pending.total:'-',pending&&pending.total?'<b class="warn">低置信度</b> · 需人工确认':'没有待确认条目')
+        ?stat('help','待识别/未匹配',pending?pending.total:'-',pending&&pending.total?'<b class="warn">未刮削匹配</b> · 点待识别查看明细':'没有未匹配条目')
         :stat('grid','媒体库',ls.length,ls.length?esc(ls.map(l=>l.name).join(' · ')):'暂无可见媒体库'))
       +stat('play','继续观看',res.length,res.length?'有未看完的内容':'暂无未看完的内容')
       +stat('gear','当前版本',esc(info.Version||'-'),esc(info.ServerName||'HeHe-Emby'))
@@ -1132,14 +1159,14 @@ function pageAdmin(c,sub){
 }
 // ---------- pending identification (batch 5b) ----------
 async function admPending(c){
-  c.innerHTML=`${pageHead('待识别','低置信度候选停在这里等你确认，不会自己乱匹配。')}
-    <p class="muted small">自动刮削匹配置信度低于阈值、未自动应用的条目。候选来自刮削时记录的最佳匹配；「用候选识别」直接按候选 TMDB ID 刮削，「手动搜索」可另选。</p>
+  c.innerHTML=`${pageHead('待识别','全部未匹配条目都在这里：带候选的是低置信度待确认，无候选的是还没刮削成功。')}
+    <p class="muted small">与刮削状态「未匹配」计数同一口径。带候选可「用候选识别」；无候选（从未刮削/无 TMDB key/未找到）可手动搜索或立即重试。</p>
     <div id="pending-body"><div class="empty">加载中…</div></div>`;
   try{
-    const j=await api('/api/admin/pending-identification?limit=100');
+    const j=await api('/api/admin/scrape/unmatched?limit=100');
     const items=j.items||[];
     if(!items.length){
-      $('#pending-body').innerHTML='<div class="empty">没有待识别条目。低置信度候选会出现在这里；无候选的未匹配条目见「自检」页的未匹配计数。</div>';
+      $('#pending-body').innerHTML='<div class="empty">没有未匹配条目，全部已刮削匹配。</div>';
       return;
     }
     $('#pending-body').innerHTML=`<p class="small muted">共 ${j.total} 条${j.total>items.length?'（显示前 '+items.length+' 条）':''}</p>
@@ -1149,15 +1176,15 @@ async function admPending(c){
         <td><a href="#/item/${it.id}">${esc(it.name)}</a> <span class="badge">${it.type==='series'?'剧集':'电影'}</span>
           <div class="tiny muted">${esc(it.library_name||'')}${it.year?' · '+it.year:''}</div>
           <div class="tiny muted">${esc(it.path||'')}</div></td>
-        <td>${esc(it.scrape_candidate_name||'-')}<div class="tiny muted">TMDB ${esc(it.scrape_candidate_tmdb_id||'')}</div></td>
-        <td>${Math.round((it.scrape_candidate_score||0)*100)}%</td>
+        <td>${it.scrape_candidate_name?esc(it.scrape_candidate_name)+'<div class="tiny muted">TMDB '+esc(it.scrape_candidate_tmdb_id||'')+'</div>':'<span class="muted">无候选'+(it.tmdb_id?'（NFO TMDB '+esc(it.tmdb_id)+'，未刮削）':'')+'</span>'}</td>
+        <td>${it.scrape_candidate_tmdb_id?Math.round((it.scrape_candidate_score||0)*100)+'%':'-'}</td>
         <td>${it.scrape_attempts||0}</td>
-        <td class="small">${it.scrape_next_retry_at?fmtTime(it.scrape_next_retry_at):'-'}</td>
+        <td class="small">${it.scrape_next_retry_at?fmtTime(it.scrape_next_retry_at):'已到期'}</td>
         <td><div class="row">
-          <button class="btn sm" onclick="pendingApply(${it.id},${parseInt(it.scrape_candidate_tmdb_id,10)||0})">用候选识别</button>
+          ${it.scrape_candidate_tmdb_id?`<button class="btn sm" onclick="pendingApply(${it.id},${parseInt(it.scrape_candidate_tmdb_id,10)||0})">用候选识别</button>`:''}
           <button class="btn secondary sm" onclick="identifyDlg(${it.id})">手动搜索</button>
           <button class="btn secondary sm" onclick="pendingAction(${it.id},'retry')">立即重试</button>
-          <button class="btn secondary sm" onclick="pendingAction(${it.id},'cancel')">取消候选</button>
+          ${it.scrape_candidate_tmdb_id?`<button class="btn secondary sm" onclick="pendingAction(${it.id},'cancel')">取消候选</button>`:''}
         </div></td></tr>`).join('')}
       </table></div>`;
   }catch(e){$('#pending-body').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
@@ -2045,7 +2072,7 @@ async function loadMetaUnmatched(){
       <td class="num">${it.scrape_candidate_tmdb_id?Math.round((it.scrape_candidate_score||0)*100)+'%':'-'}</td>
       <td class="num">${it.scrape_attempts||0}</td>
       <td class="small">${it.scrape_next_retry_at?fmtTime(it.scrape_next_retry_at):'已到期'}</td>
-      <td class="row">${it.scrape_candidate_tmdb_id?`<button class="btn sm" onclick="pendingApply(${it.id},${parseInt(it.scrape_candidate_tmdb_id,10)||0})">用候选识别</button>`:''}
+      <td class="row">${it.scrape_candidate_tmdb_id?`${it.scrape_candidate_tmdb_id?`<button class="btn sm" onclick="pendingApply(${it.id},${parseInt(it.scrape_candidate_tmdb_id,10)||0})">用候选识别</button>`:''}`:''}
       <button class="btn secondary sm" onclick="metaUnmatchedAction(${it.id},'retry')">重试</button>
       <button class="btn secondary sm" onclick="metaUnmatchedAction(${it.id},'cancel')">取消</button></td></tr>`).join('')}
     </table></div>`;
@@ -2918,166 +2945,363 @@ async function saveSystem7(){
 async function loadDiag(){
   try{const j=await api('/api/admin/diagnostics');$('#diagview').textContent=JSON.stringify(j,null,2)}catch(e){}
 }
-// ---------- batch8: cover styles page ----------
-let _cover=null,_coverStyleId=0;
-function coverFieldHTML(f,val){
-  const id='cv8-'+f.key;
-  if(f.type==='bool')return `<div><label class="row" style="gap:8px"><input type="checkbox" id="${id}" ${val?'checked':''} style="width:auto"> ${esc(f.label)}</label></div>`;
-  if(f.type==='enum')return `<div><label>${esc(f.label)}</label><select id="${id}">${(f.options||[]).map(o=>`<option ${o===val?'selected':''}>${esc(o)}</option>`).join('')}</select></div>`;
-  if(f.type==='color')return `<div><label>${esc(f.label)}</label><input id="${id}" type="color" value="${esc(val||'#ffffff')}"></div>`;
-  const t=(f.type==='int'||f.type==='float')?'number':'text';
-  const step=f.type==='float'?' step="0.05"':'';
-  return `<div><label>${esc(f.label)}</label><input id="${id}" type="${t}"${step} value="${esc(val==null?'':val)}"></div>`;
+// ---------- cover page (Nova-style, 0.26) ----------
+let _cover=null,_cvTab='style',_cvStyleId=0,_cvLibId=0,_cvPrevLib=0,_cvDirty=false,_cvTimer=null,_cvPoll=null,_cvLogFilter='all';
+const CV_ENUM={layout:{grid2:'海报墙 2×2',grid3:'海报墙 3×3',single:'单图',golden:'黄金角'},mode:{static:'静态',anim:'动态',slideshow:'剧照轮播'},sort:{rating:'评分',year:'年份',random:'随机'},align:{left:'左',center:'中',right:'右'},vertical:{top:'上',middle:'中',bottom:'下'},overlay:{none:'无',gradient:'渐变',solid:'纯色'},format:{jpeg:'JPEG',webp:'WebP',png:'PNG'}};
+const CV_DESC={layout:'海报排布方式',mode:'静态图 / APNG 动图 / 剧照轮播',posters:'参与拼图的海报张数',angle:'标题倾斜角度',fontWeight:'600 以上合成加粗',subtitle:'标题下方大写字距行，每库可在媒体库页单独设',background:'海报间隙与底色，transparent 为透明',animated:'与动态模式等效，生成 APNG'};
+function cvFmtSize(n){if(!n)return '-';if(n>1048576)return (n/1048576).toFixed(1)+' MB';return Math.round(n/1024)+' KB'}
+function cvFieldHTML(f,val,prefix,ovOn){
+  const id=prefix+f.key;
+  const ov=ovOn==null?'':`<label class="row" style="gap:4px;margin:0;font-size:12px"><input type="checkbox" id="${prefix}ov-${f.key}" ${ovOn?'checked':''} onchange="cvOvToggle('${prefix}','${f.key}')">覆盖</label>`;
+  const head=`<div class="row" style="justify-content:space-between;align-items:center"><label style="margin:10px 0 4px">${esc(f.label)}${ovOn?' <span class="badge blue">已覆盖</span>':''}</label>${ov}</div>`;
+  const dis=ovOn===false?'disabled':'';
+  let ctl='';
+  if(f.type==='bool')ctl=`<label class="row" style="gap:8px;margin:0"><input type="checkbox" id="${id}" ${val?'checked':''} ${dis} onchange="cvChanged()"> ${val?'开':'关'}</label>`;
+  else if(f.type==='enum')ctl=`<div class="seg" role="group" aria-label="${esc(f.label)}">${(f.options||[]).map(o=>`<button type="button" class="${o===val?'on':''}" data-seg="${id}" data-val="${esc(o)}" ${dis} onclick="cvSeg(this)">${esc((CV_ENUM[f.key]||{})[o]||o)}</button>`).join('')}</div><input type="hidden" id="${id}" value="${esc(val==null?'':val)}">`;
+  else if(f.key==='fontFamily'){const fonts=(_cover.fonts||[]).filter(x=>x.status==='ready');ctl=`<select id="${id}" ${dis} onchange="cvChanged()"><option value="">默认字体</option>${fonts.map(x=>`<option ${x.name===val?'selected':''}>${esc(x.name)}</option>`).join('')}${val&&!fonts.some(x=>x.name===val)?`<option selected>${esc(val)}</option>`:''}</select>`}
+  else if(f.type==='color')ctl=`<div class="row" style="gap:8px"><input id="${id}" type="color" value="${esc(val||'#ffffff')}" ${dis} style="width:56px;padding:2px" oninput="cvChanged()"><input value="${esc(val||'')}" ${dis} onchange="document.getElementById('${id}').value=this.value;cvChanged()" aria-label="${esc(f.label)}色值"></div>`;
+  else if(f.type==='int'||f.type==='float'){const step=f.type==='float'?'0.05':'1';ctl=`<div class="row" style="gap:8px"><input id="${id}-r" type="range" min="${f.min}" max="${f.max}" step="${step}" value="${esc(val==null?f.default:val)}" ${dis} style="flex:1" oninput="document.getElementById('${id}').value=this.value;cvChanged()"><input id="${id}" type="number" min="${f.min}" max="${f.max}" step="${step}" value="${esc(val==null?'':val)}" ${dis} style="width:92px;flex:none" onchange="var r=document.getElementById('${id}-r');if(r)r.value=this.value;cvChanged()"></div>`}
+  else ctl=`<input id="${id}" value="${esc(val==null?'':val)}" ${dis} onchange="cvChanged()">`;
+  return `<div data-cvfield="${f.key}">${head}${ctl}${CV_DESC[f.key]?`<div class="tiny muted">${esc(CV_DESC[f.key])}</div>`:''}</div>`;
 }
-function coverCollect(){
+function cvSeg(btn){const id=btn.dataset.seg;document.getElementById(id).value=btn.dataset.val;document.querySelectorAll(`[data-seg="${id}"]`).forEach(b=>b.classList.toggle('on',b===btn));cvChanged()}
+function cvCollect(prefix,onlyOv){
   const p={};
-  for(const f of _cover.schema){const el=document.getElementById('cv8-'+f.key);if(!el)continue;
+  for(const f of _cover.schema){const el=document.getElementById(prefix+f.key);if(!el)continue;
+    if(onlyOv){const ov=document.getElementById(prefix+'ov-'+f.key);if(!ov||!ov.checked)continue}
     if(f.type==='bool')p[f.key]=el.checked;
     else if(f.type==='int')p[f.key]=parseInt(el.value)||0;
     else if(f.type==='float')p[f.key]=parseFloat(el.value)||0;
     else p[f.key]=el.value;}
   return p;
 }
-function coverFill(params){
-  for(const f of _cover.schema){const el=document.getElementById('cv8-'+f.key);if(!el)continue;
-    const v=params&&params[f.key]!=null?params[f.key]:f.default;
-    if(f.type==='bool')el.checked=!!v;else el.value=v==null?'':v;}
+function cvParamsForm(prefix,params,ovParams){
+  const groups={};_cover.schema.forEach(f=>{(groups[f.group]=groups[f.group]||[]).push(f)});
+  return Object.keys(groups).map(g=>`<details class="cv-group" ${g==='样式'||g==='文字'?'open':''}><summary>${esc(g)}</summary>
+    ${groups[g].map(f=>{const v=params&&params[f.key]!=null?params[f.key]:f.default;
+      const ovOn=ovParams==null?null:Object.prototype.hasOwnProperty.call(ovParams,f.key);
+      return cvFieldHTML(f,ovOn?ovParams[f.key]:v,prefix,ovOn)}).join('')}</details>`).join('');
 }
+function cvOvToggle(prefix,key){const on=document.getElementById(prefix+'ov-'+key).checked;
+  document.querySelectorAll(`[id^="${prefix}${key}"]`).forEach(el=>{if(el.id!==prefix+'ov-'+key)el.disabled=!on});
+  document.querySelectorAll(`[data-seg="${prefix}${key}"]`).forEach(b=>b.disabled=!on);cvChanged()}
+function cvChanged(){_cvDirty=true;const d=$('#cv-dirty');if(d)d.textContent='有未保存的修改';
+  clearTimeout(_cvTimer);_cvTimer=setTimeout(()=>{if(_cvTab==='style')cvPreview();if(_cvTab==='libs'&&_cvLibId)cvLibPreview()},700)}
 async function admCover(c){
-  c.innerHTML=pageHead('封面','样式库、每库覆盖、批量生成与字体库。手动封面默认不被覆盖。')+'<div id="adm-cover"><div class="empty">加载中…</div></div>';
-  try{
-    _cover=await api('/api/admin/cover');
-    const groups={};_cover.schema.forEach(f=>{(groups[f.group]=groups[f.group]||[]).push(f)});
-    const styles=_cover.styles||[],libs=_cover.libraries||[],fonts=_cover.fonts||[],rs=_cover.render||{};
-    $('#adm-cover').innerHTML=`
-    <h3>样式编辑</h3><div class="card">
-      <div class="row" style="flex-wrap:wrap;gap:10px;align-items:end">
-        <div style="min-width:260px;flex:1"><label>样式（预设只读，改存为新样式）</label>
-        <select id="cv8-style" onchange="coverPickStyle()"><option value="0">— 内置默认 —</option>
-        ${styles.map(s=>`<option value="${s.id}">${esc(s.name)}${s.is_preset?'（预设）':''}${s.id===_cover.default_style_id?' · 全局默认':''}</option>`).join('')}</select></div>
-        <div style="min-width:200px"><label>名称</label><input id="cv8-name" placeholder="新样式名称"></div>
-        <button class="btn" onclick="coverSaveStyle()">保存样式</button>
-        <button class="btn secondary" onclick="coverSetDefault()">设为全局默认</button>
-        <button class="btn danger-soft" onclick="coverDeleteStyle()">删除样式</button>
-      </div>
-      ${Object.keys(groups).map(g=>`<h4 style="margin-top:16px">${esc(g)}</h4><div class="form-grid">${groups[g].map(f=>coverFieldHTML(f,f.default)).join('')}</div>`).join('')}
-    </div>
-    <h3>媒体库封面</h3><div class="card">
-      <div class="row" style="flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:12px">
-        <label class="row" style="gap:6px"><input type="checkbox" id="cv8-force" style="width:auto"> 强制（覆盖手动封面）</label>
-        <button class="btn" onclick="coverBatch()">批量生成全部</button>
-        <span class="small muted">走计划任务注册表，进度/取消在「计划任务」页；默认跳过手动封面。</span>
-      </div>
-      <table><tr><th>媒体库</th><th>来源</th><th>状态</th><th>覆盖样式</th><th></th></tr>
-      ${libs.map(l=>`<tr><td><strong>${esc(l.name)}</strong></td><td><span class="badge">${esc(l.source)}</span></td>
-        <td>${l.manual_cover?'<span class="badge warn">手动封面</span>':l.has_cover?'<span class="badge ok">已有封面</span>':'<span class="badge">无封面</span>'}</td>
-        <td><select id="cv8-ov-${l.id}" style="width:auto"><option value="0">跟随全局</option>${styles.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></td>
-        <td><div class="row" style="flex-wrap:wrap;gap:6px">
-          <button class="btn secondary sm" onclick="coverPreview(${l.id})">预览</button>
-          <button class="btn secondary sm" onclick="coverApplyLib(${l.id})">生成/应用</button>
-          <button class="btn secondary sm" onclick="coverSetOverride(${l.id})">设覆盖</button>
-          <button class="btn secondary sm" onclick="coverResetOverride(${l.id})">重置覆盖</button>
-          <label class="btn secondary sm" style="cursor:pointer">上传<input type="file" accept="image/*" style="display:none" onchange="coverUpload(${l.id},this)"></label>
-          <button class="btn danger-soft sm" onclick="coverRemove(${l.id})">移除</button>
-        </div></td></tr>`).join('')||'<tr><td colspan="5" class="muted">暂无媒体库</td></tr>'}
-      </table>
-      <div id="cv8-preview" style="margin-top:14px"></div>
-    </div>
-    <h3>渲染设置</h3><div class="card"><div class="form-grid">
-      <div><label>渲染线程池（1-8）</label><input id="cv8-conc" type="number" min="1" max="8" value="${rs.concurrency||2}"></div>
-      <div><label>字体下载代理（http://…）</label><input id="cv8-fproxy" value="${esc(rs.font_proxy||'')}"></div>
-      <div><label>字体镜像（替换域名前缀）</label><input id="cv8-fmirror" value="${esc(rs.font_mirror||'')}"></div>
-      <div><label class="row" style="gap:8px"><input type="checkbox" id="cv8-webp" ${rs.webp_enabled?'checked':''} style="width:auto"> WebP 输出（关则回 JPEG）</label></div>
-      <div><label class="row" style="gap:8px"><input type="checkbox" id="cv8-golden" ${rs.golden_enabled?'checked':''} style="width:auto"> 黄金角布局</label></div>
-      <div><label>旧版默认字体 URL</label><input id="cv8-fonturl" value="${esc(_cover.font_url||'')}"></div>
-    </div><div class="row" style="margin-top:12px"><button class="btn" onclick="coverSaveRender()">保存渲染设置</button></div></div>
-    <h3>字体库</h3><div class="card">
-      <table><tr><th>名称</th><th>状态</th><th>大小</th><th>SHA256</th><th></th></tr>
-      ${fonts.map(f=>`<tr><td>${esc(f.name)}</td><td>${f.status==='ready'?'<span class="badge ok">可用</span>':'<span class="badge warn">'+esc(f.status)+'</span>'}${f.error?'<div class="tiny err">'+esc(f.error)+'</div>':''}</td>
-        <td class="num">${f.size?Math.round(f.size/1024)+' KB':'-'}</td><td class="tiny muted">${esc((f.sha256||'').slice(0,16))}</td>
-        <td><div class="row" style="gap:6px"><button class="btn secondary sm" onclick="coverFontDl(${f.id})">重新下载</button>
-        <button class="btn danger-soft sm" onclick="coverFontDel(${f.id})">删除</button></div></td></tr>`).join('')||'<tr><td colspan="5" class="muted">暂无字体，封面文字用旧版默认字体；下载失败自动回退不报错。</td></tr>'}
-      </table>
-      <div class="form-grid" style="margin-top:14px">
-        <div><label>字体名称（填入样式 fontFamily）</label><input id="cv8-font-name"></div>
-        <div><label>字体 URL（ttf/otf）</label><input id="cv8-font-url"></div>
-        <div><label>SHA256（可选，校验）</label><input id="cv8-font-sha"></div>
-      </div>
-      <div class="row" style="margin-top:12px"><button class="btn" onclick="coverFontAdd()">添加并下载字体</button></div>
-    </div>`;
-    const sel=$('#cv8-style');if(_cover.default_style_id){sel.value=String(_cover.default_style_id);coverPickStyle();}
-    (_cover.overrides||[]).forEach(o=>{const el=document.getElementById('cv8-ov-'+o.library_id);if(el)el.value=String(o.style_id||0)});
-  }catch(e){$('#adm-cover').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
+  c.innerHTML=pageHead('封面','用媒体库里的海报自动生成媒体库封面。全局样式默认生效，单个媒体库可覆盖任意几项。')+'<div id="adm-cover"><div class="empty">加载中…</div></div>';
+  try{_cover=await api('/api/admin/cover');cvRender()}catch(e){$('#adm-cover').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
-function coverPickStyle(){
-  const id=parseInt($('#cv8-style').value)||0;_coverStyleId=id;
-  const st=(_cover.styles||[]).find(s=>s.id===id);
-  coverFill(st?Object.assign({},_cover.defaults,st.params):_cover.defaults);
-  $('#cv8-name').value=st&&!st.is_preset?st.name:'';
+function cvRender(){
+  const tabs=[['style','样式'],['libs','媒体库'],['gen','生成'],['fonts','字体'],['settings','设置']];
+  $('#adm-cover').innerHTML=`<div class="seg cv-tabs" role="tablist">${tabs.map(([k,n])=>`<button type="button" role="tab" aria-selected="${_cvTab===k}" class="${_cvTab===k?'on':''}" onclick="cvTab('${k}')">${n}</button>`).join('')}</div><div id="cv-body"></div>`;
+  ({style:cvStyleTab,libs:cvLibsTab,gen:cvGenTab,fonts:cvFontsTab,settings:cvSettingsTab})[_cvTab]();
 }
-async function coverSaveStyle(){
-  const name=$('#cv8-name').value.trim();if(!name){toast('先填样式名称');return}
-  const st=(_cover.styles||[]).find(s=>s.id===_coverStyleId);
-  try{
-    if(st&&!st.is_preset)await api('/api/admin/cover/styles/'+st.id,{method:'PUT',body:JSON.stringify({name,params:coverCollect()})});
-    else await api('/api/admin/cover/styles',{method:'POST',body:JSON.stringify({name,params:coverCollect()})});
-    toast('样式已保存');render();
+function cvTab(k){_cvTab=k;clearInterval(_cvPoll);cvRender()}
+async function cvReload(){_cover=await api('/api/admin/cover');cvRender()}
+// ---- style tab: left list / center preview / right params ----
+function cvStyleTab(){
+  const styles=_cover.styles||[],mine=styles.filter(s=>!s.is_preset),presets=styles.filter(s=>s.is_preset);
+  if(!_cvPrevLib&&_cover.libraries.length)_cvPrevLib=_cover.libraries[0].id;
+  const cur=styles.find(s=>s.id===_cvStyleId);
+  const params=Object.assign({},_cover.defaults,cur?cur.params:{});
+  const item=s=>`<button type="button" class="cv-style-item ${_cvStyleId===s.id?'on':''}" onclick="cvPickStyle(${s.id})">
+    <span class="cv-swatch" style="background:${esc((s.params&&s.params.background)||'#101418')}"></span>
+    <span style="flex:1;min-width:0;text-align:left"><span class="cv-style-name">${esc(s.name)}</span>
+    <span class="tiny muted">${esc((CV_ENUM.layout||{})[(s.params||{}).layout]||'')} · ${esc((CV_ENUM.mode||{})[(s.params||{}).mode||'static']||'')}</span></span>
+    ${s.id===_cover.default_style_id?'<span class="badge blue">全局</span>':''}</button>`;
+  $('#cv-body').innerHTML=`<div class="cv-layout">
+   <div class="card cv-col-list">
+     <input id="cv-style-q" placeholder="搜索样式/预设" oninput="cvStyleFilter(this.value)" aria-label="搜索样式">
+     <h4>我的样式</h4>
+     <button type="button" class="cv-style-item ${_cvStyleId===0?'on':''}" onclick="cvPickStyle(0)"><span class="cv-swatch"></span><span style="flex:1;text-align:left"><span class="cv-style-name">内置默认</span><span class="tiny muted">海报墙 2×2 · 静态</span></span>${!_cover.default_style_id?'<span class="badge blue">全局</span>':''}</button>
+     <div id="cv-mine">${mine.map(item).join('')||'<p class="tiny muted">还没有自定义样式，改参数后保存。</p>'}</div>
+     <h4>预设（${presets.length}）</h4><div id="cv-presets">${presets.map(item).join('')}</div>
+   </div>
+   <div class="card cv-col-prev">
+     <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+       <strong>${cur?esc(cur.name):'内置默认'}${cur&&cur.is_preset?' <span class="badge">预设只读</span>':''}</strong>
+       <span id="cv-dirty" class="tiny muted">${_cvDirty?'有未保存的修改':''}</span></div>
+     <div id="cv-preview" class="cv-preview"><span class="muted small">预览生成中…</span></div>
+     <div class="row" style="gap:8px;flex-wrap:wrap">
+       <select id="cv-prev-lib" style="flex:1;min-width:160px" onchange="_cvPrevLib=parseInt(this.value);cvPreview()" aria-label="用哪个媒体库预览">
+       ${_cover.libraries.map(l=>`<option value="${l.id}" ${l.id===_cvPrevLib?'selected':''}>用「${esc(l.name)}」预览</option>`).join('')}</select>
+       <button class="btn secondary" onclick="cvPreview()">刷新预览</button></div>
+     <p class="tiny muted">按页面上的参数实时生成（不保存、不设为封面），构图与正式生成一致。输出 ${params.width}×${params.height} · ${esc(params.format||'')}</p>
+     <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+       <input id="cv-name" placeholder="样式名称" value="${cur&&!cur.is_preset?esc(cur.name):''}" style="flex:1;min-width:140px">
+       <button class="btn" onclick="cvSaveStyle()">${cur&&cur.is_preset?'另存为我的样式':'保存样式'}</button>
+       <button class="btn secondary" onclick="cvSetDefault()">设为全局默认</button>
+       ${cur&&!cur.is_preset?'<button class="btn danger-soft" onclick="cvDeleteStyle()">删除</button>':''}
+     </div>
+   </div>
+   <div class="card cv-col-params"><h4 style="margin-top:0">参数</h4>${cvParamsForm('cv-',params,null)}</div>
+  </div>`;
+  cvPreview();
+}
+function cvStyleFilter(q){q=q.trim();document.querySelectorAll('.cv-style-item').forEach(el=>{el.style.display=!q||el.textContent.includes(q)?'':'none'})}
+function cvPickStyle(id){_cvStyleId=id;_cvDirty=false;cvRender()}
+async function cvPreview(){
+  const el=$('#cv-preview');if(!el||!_cvPrevLib){if(el)el.innerHTML='<span class="muted small">暂无媒体库，无法预览</span>';return}
+  const t0=Date.now();
+  try{const r=await fetch('/api/admin/cover/libraries/'+_cvPrevLib+'/preview',{method:'POST',headers:{'Authorization':'Bearer '+token(),'Content-Type':'application/json'},body:JSON.stringify({params:cvCollect('cv-')})});
+    if(!r.ok)throw new Error((await r.json()).error||r.status);
+    const blob=await r.blob();const url=URL.createObjectURL(blob);
+    el.innerHTML=`<img alt="封面预览" src="${url}"><div class="tiny muted">预览用时 ${((Date.now()-t0)/1000).toFixed(1)} 秒${r.headers.get('X-Preview-Cache')==='true'?' · 缓存':''}</div>`;
+  }catch(e){el.innerHTML='<p class="err small">预览失败：'+esc(e.message)+'</p>'}
+}
+async function cvSaveStyle(){
+  const name=$('#cv-name').value.trim();if(!name){toast('先填样式名称');return}
+  const cur=(_cover.styles||[]).find(s=>s.id===_cvStyleId);
+  try{let st;
+    if(cur&&!cur.is_preset)st=await api('/api/admin/cover/styles/'+cur.id,{method:'PUT',body:JSON.stringify({name,params:cvCollect('cv-')})});
+    else st=await api('/api/admin/cover/styles',{method:'POST',body:JSON.stringify({name,params:cvCollect('cv-')})});
+    _cvStyleId=st.id;_cvDirty=false;toast('样式已保存，立即生效');cvReload();
   }catch(e){toast(e.message)}
 }
-async function coverSetDefault(){
-  try{await api('/api/admin/cover/default',{method:'PUT',body:JSON.stringify({style_id:_coverStyleId})});toast('已设为全局默认（覆盖库不受影响）');render()}catch(e){toast(e.message)}
+async function cvSetDefault(){try{await api('/api/admin/cover/default',{method:'PUT',body:JSON.stringify({style_id:_cvStyleId})});toast('已设为全局默认（有覆盖的库不受影响）');cvReload()}catch(e){toast(e.message)}}
+async function cvDeleteStyle(){if(!confirm('删除这个样式？'))return;try{await api('/api/admin/cover/styles/'+_cvStyleId,{method:'DELETE'});_cvStyleId=0;toast('已删除');cvReload()}catch(e){toast(e.message)}}
+// ---- libraries tab ----
+function cvLibsTab(){
+  const libs=_cover.libraries||[];
+  const large=libs.filter(l=>l.cover&&l.cover.size>5*1048576);
+  $('#cv-body').innerHTML=`${large.length?`<div class="card" style="border-color:var(--warn);margin-bottom:14px"><strong>${large.length} 个媒体库的封面超过 5 MB</strong><span class="small muted">：客户端首页每次显示都要下载原图，会明显变慢、耗流量。建议减小宽度或改用 JPG / WebP。</span></div>`:''}
+  <p class="small muted">点媒体库进入单个设置：副标题、排除、样式覆盖、预览、手动上传。</p>
+  <div class="cv-lib-grid">${libs.map(l=>`<div class="card cv-lib-card ${_cvLibId===l.id?'on':''}">
+    <button type="button" class="cv-lib-head" onclick="cvOpenLib(${l.id})">
+      ${l.has_cover?`<img alt="${esc(l.name)} 的封面" src="${imgURL('/api/libraries/'+l.id+'/cover')}" onerror="this.remove()">`:'<span class="cv-lib-empty">无封面</span>'}
+      <span style="flex:1;min-width:0;text-align:left"><strong>${esc(l.name)}</strong>
+      <span class="tiny muted" style="display:block">${l.manual_cover?'手动上传':l.has_cover?'自动生成':'尚未生成'}${l.cover&&l.cover.mod_time?' · '+esc(fmtTime(l.cover.mod_time)):''}${l.cover&&l.cover.size?' · '+cvFmtSize(l.cover.size):''}</span>
+      ${l.subtitle?`<span class="tiny muted" style="display:block">副标题：${esc(l.subtitle)}</span>`:''}</span>
+      ${l.excluded?'<span class="badge warn">已排除</span>':''}${l.override_count?`<span class="badge blue">覆盖 ${l.override_count} 项</span>`:''}${l.cover&&l.cover.size>5*1048576?'<span class="badge warn">封面较大</span>':''}
+    </button>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn sm" onclick="cvLibGenerate(${l.id},true)">生成并设为封面</button>
+      <button class="btn secondary sm" onclick="cvLibGenerate(${l.id},false)">只生成</button>
+      ${l.output&&l.output.size?`<button class="btn secondary sm" onclick="cvViewOutput(${l.id})">查看产出</button>`:''}
+    </div></div>`).join('')||'<div class="empty">暂无媒体库</div>'}</div>
+  <div id="cv-lib-detail"></div>`;
+  if(_cvLibId)cvOpenLib(_cvLibId,true);
 }
-async function coverDeleteStyle(){
-  if(!_coverStyleId){toast('先选样式');return}
-  try{await api('/api/admin/cover/styles/'+_coverStyleId,{method:'DELETE'});toast('已删除');render()}catch(e){toast(e.message)}
+function cvOpenLib(id,keep){
+  _cvLibId=_cvLibId===id&&!keep?0:id;
+  document.querySelectorAll('.cv-lib-card').forEach(el=>el.classList.remove('on'));
+  const el=$('#cv-lib-detail');if(!_cvLibId){el.innerHTML='';return}
+  const l=_cover.libraries.find(x=>x.id===_cvLibId);if(!l)return;
+  const ov=(_cover.overrides||[]).find(o=>o.library_id===id);
+  el.innerHTML=`<div class="card" style="margin-top:16px">
+   <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h3 style="margin:0">${esc(l.name)} 的封面</h3>
+   <span class="badge ${l.manual_cover?'warn':'ok'}">${l.manual_cover?'手动上传':'自动生成'}</span></div>
+   <div class="cv-layout" style="margin-top:14px">
+    <div>
+      <h4>当前封面</h4>
+      ${l.has_cover?`<img class="cover-prev" alt="${esc(l.name)} 的封面" src="${imgURL('/api/libraries/'+id+'/cover')+'&t='+Date.now()}">`:'<div class="empty">还没有封面</div>'}
+      <p class="tiny muted">${l.cover&&l.cover.size?cvFmtSize(l.cover.size)+' · 生成于 '+esc(fmtTime(l.cover.mod_time)):''}${l.manual_cover?' · 手动封面不会被批量生成覆盖':''}</p>
+      <h4>手动上传</h4><p class="tiny muted">JPEG / PNG / WebP / GIF，立即生效。</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label class="btn secondary" style="cursor:pointer">上传图片<input type="file" accept="image/*" style="display:none" onchange="cvUpload(${id},this)"></label>
+        ${l.has_cover?`<button class="btn danger-soft" onclick="cvRemove(${id})">移除封面</button>`:''}
+      </div>
+      <h4>生成</h4>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn" onclick="cvLibGenerate(${id},true)">生成并设为封面</button>
+        <button class="btn secondary" onclick="cvLibGenerate(${id},false)">只生成</button>
+        ${l.output&&l.output.size?`<button class="btn secondary" onclick="cvViewOutput(${id})">查看产出（${cvFmtSize(l.output.size)}）</button>
+        <button class="btn secondary" onclick="cvApplyOutput(${id})">把产出设为封面</button>`:''}
+      </div>
+      <div id="cv-lib-preview" class="cv-preview" style="margin-top:14px"></div>
+    </div>
+    <div>
+      <h4>副标题与排除</h4>
+      <label>副标题（最多 64 字，留空不显示）</label><input id="cv-lib-sub" value="${esc(l.subtitle||'')}" maxlength="64">
+      <label class="row" style="gap:8px"><input type="checkbox" id="cv-lib-excl" ${l.excluded?'checked':''}> 排除这个媒体库（生成全部/计划任务跳过，单独生成仍可）</label>
+      <button class="btn secondary" onclick="cvSaveLibSettings(${id})">保存副标题与排除</button>
+      <h4>样式覆盖</h4>
+      <p class="tiny muted">可覆盖任意几项：勾“覆盖”的项用下面的值，其余跟随全局（全局修改时跟着变）。${l.override_count?'当前覆盖 '+l.override_count+' 项。':'当前没有覆盖，全部跟随全局。'}</p>
+      <label>覆盖样式（整套）</label>
+      <select id="cv-lib-ovstyle"><option value="0">跟随全局</option>${(_cover.styles||[]).map(s=>`<option value="${s.id}" ${ov&&ov.style_id===s.id?'selected':''}>${esc(s.name)}${s.is_preset?'（预设）':''}</option>`).join('')}</select>
+      ${cvParamsForm('cvl-',l.effective,ov?ov.params:{})}
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:14px">
+        <button class="btn" onclick="cvSaveOverride(${id})">保存覆盖</button>
+        <button class="btn danger-soft" onclick="cvResetOverride(${id})">全部恢复默认</button>
+      </div>
+    </div>
+   </div></div>`;
+  cvLibPreview();
 }
-async function coverPreview(id){
-  const el=$('#cv8-preview');el.innerHTML='<span class="muted small">预览生成中…</span>';
-  try{
-    const r=await fetch('/api/admin/cover/libraries/'+id+'/preview',{method:'POST',headers:{'Authorization':'Bearer '+token(),'Content-Type':'application/json'},body:JSON.stringify({params:coverCollect()})});
+async function cvLibPreview(){
+  const el=$('#cv-lib-preview');if(!el||!_cvLibId)return;
+  try{const r=await fetch('/api/admin/cover/libraries/'+_cvLibId+'/preview',{method:'POST',headers:{'Authorization':'Bearer '+token(),'Content-Type':'application/json'},body:JSON.stringify({params:cvCollect('cvl-',true)})});
     if(!r.ok)throw new Error((await r.json()).error||r.status);
-    const blob=await r.blob();el.innerHTML='<img class="cover-prev" alt="封面预览" src="'+URL.createObjectURL(blob)+'"><p class="tiny muted">低清预览，构图与正式生成一致；参数哈希缓存。</p>';
-  }catch(e){el.innerHTML='<p class="err small">'+esc(e.message)+'</p>'}
+    el.innerHTML=`<img alt="单库预览" src="${URL.createObjectURL(await r.blob())}"><div class="tiny muted">按全局 + 覆盖 + 副标题预览，不保存、不设为封面。</div>`;
+  }catch(e){el.innerHTML='<p class="err small">预览失败：'+esc(e.message)+'</p>'}
 }
-async function coverApplyLib(id){
-  try{const j=await api('/api/admin/cover/libraries/'+id+'/apply'+($('#cv8-force').checked?'?force=1':''),{method:'POST',body:'{}'});
-    toast(j.skipped?'手动封面已跳过':'封面已生成');render()}catch(e){toast(e.message)}
+async function cvSaveLibSettings(id){
+  try{await api('/api/admin/cover/libraries/'+id+'/settings',{method:'PUT',body:JSON.stringify({subtitle:$('#cv-lib-sub').value,excluded:$('#cv-lib-excl').checked})});
+    toast('封面设置已保存，立即生效');cvReload()}catch(e){toast(e.message)}
 }
-async function coverSetOverride(id){
-  const sid=parseInt(document.getElementById('cv8-ov-'+id).value)||0;
-  try{await api('/api/admin/cover/libraries/'+id+'/override',{method:'PUT',body:JSON.stringify({style_id:sid,params:{}})});toast('覆盖已设置');render()}catch(e){toast(e.message)}
+async function cvSaveOverride(id){
+  try{await api('/api/admin/cover/libraries/'+id+'/override',{method:'PUT',body:JSON.stringify({style_id:parseInt($('#cv-lib-ovstyle').value)||0,params:cvCollect('cvl-',true)})});
+    toast('覆盖已保存');cvReload()}catch(e){toast(e.message)}
 }
-async function coverResetOverride(id){
-  try{await api('/api/admin/cover/libraries/'+id+'/override',{method:'DELETE'});toast('已重置，跟随全局');render()}catch(e){toast(e.message)}
+async function cvResetOverride(id){try{await api('/api/admin/cover/libraries/'+id+'/override',{method:'DELETE'});toast('已恢复跟随全局');cvReload()}catch(e){toast(e.message)}}
+async function cvLibGenerate(id,apply){
+  const l=_cover.libraries.find(x=>x.id===id);
+  if(apply&&l&&l.manual_cover&&!confirm('这个媒体库现在的封面是手动上传的，生成后会替换它。继续？'))return;
+  try{const j=await api('/api/admin/cover/libraries/'+id+(apply?'/apply?force=1':'/generate'),{method:'POST',body:'{}'});
+    toast(apply?'已生成并设为封面':'已生成（未设为封面，可查看产出）');cvReload()}catch(e){toast(e.message)}
 }
-async function coverRemove(id){
-  try{await api('/api/admin/cover/libraries/'+id,{method:'DELETE'});toast('封面已移除');render()}catch(e){toast(e.message)}
+function cvViewOutput(id){
+  const l=_cover.libraries.find(x=>x.id===id);
+  openModal(`<h3>${esc(l?l.name:'')} 生成的封面</h3>
+   <img class="cover-prev" alt="生成的封面" src="${imgURL('/api/admin/cover/libraries/'+id+'/output')+'&t='+Date.now()}">
+   <p class="tiny muted">${l&&l.output?cvFmtSize(l.output.size)+' · 生成于 '+esc(fmtTime(l.output.mod_time)):''}${l&&l.manual_cover?' · 当前封面是手动上传的，设为封面会替换它':''}</p>
+   <div class="row" style="gap:8px;margin-top:12px"><button class="btn" onclick="closeModal();cvApplyOutput(${id})">设为封面</button>
+   <button class="btn secondary" onclick="closeModal()">关闭</button></div>`);
 }
-async function coverUpload(id,input){
+async function cvApplyOutput(id){
+  const l=_cover.libraries.find(x=>x.id===id);
+  const force=l&&l.manual_cover;
+  if(force&&!confirm('当前封面是手动上传的，设为封面会替换它。继续？'))return;
+  try{await api('/api/admin/cover/libraries/'+id+'/apply-output'+(force?'?force=1':''),{method:'POST',body:'{}'});
+    toast('已设为封面');cvReload()}catch(e){toast(e.message)}
+}
+async function cvUpload(id,input){
   if(!input.files||!input.files[0])return;
   const fd=new FormData();fd.append('file',input.files[0]);
   try{const r=await fetch('/api/libraries/'+id+'/cover/upload',{method:'POST',headers:{'Authorization':'Bearer '+token()},body:fd});
-    if(!r.ok)throw new Error((await r.json()).error||r.status);toast('手动封面已上传');render()}catch(e){toast(e.message)}
+    if(!r.ok)throw new Error((await r.json()).error||r.status);toast('手动封面已上传');cvReload()}catch(e){toast(e.message)}
 }
-async function coverBatch(){
-  try{const j=await api('/api/admin/cover/batch',{method:'POST',body:JSON.stringify({library_ids:[],force:$('#cv8-force').checked})});
-    toast('批量任务已启动（run '+j.run_id+'），计划任务页看进度/取消')}catch(e){toast(e.message)}
+async function cvRemove(id){if(!confirm('移除封面？客户端会改为显示默认的样子。'))return;
+  try{await api('/api/admin/cover/libraries/'+id,{method:'DELETE'});toast('封面已移除');cvReload()}catch(e){toast(e.message)}}
+// ---- generate tab ----
+function cvGenTab(){
+  const libs=_cover.libraries||[];
+  $('#cv-body').innerHTML=`<div class="card">
+   <h3 style="margin-top:0">生成封面</h3>
+   <p class="small muted">在后台生成，同一时间只有一个封面任务。排除的媒体库在“全部”时跳过，选中时仍会生成。</p>
+   <label>生成哪些媒体库</label>
+   <div class="seg"><button type="button" id="cv-scope-all" class="on" onclick="cvScope(true)">全部</button>
+   <button type="button" id="cv-scope-sel" onclick="cvScope(false)">选中的</button></div>
+   <div id="cv-gen-libs" style="display:none;margin-top:12px">
+     <div class="row" style="gap:8px"><button class="btn secondary sm" onclick="cvPickAll(true)">全选</button>
+     <button class="btn secondary sm" onclick="cvPickAll(false)">全不选</button><span id="cv-picked" class="tiny muted"></span></div>
+     ${libs.map(l=>`<label class="row" style="gap:8px"><input type="checkbox" class="cv-gen-pick" value="${l.id}" onchange="cvPicked()"> ${esc(l.name)}${l.excluded?' <span class="badge warn">已排除</span>':''}${l.manual_cover?' <span class="badge">手动封面</span>':''}</label>`).join('')}
+   </div>
+   <label class="row" style="gap:8px"><input type="checkbox" id="cv-gen-apply" checked> 生成后设为封面（关：只生成文件，之后在媒体库页查看再决定）</label>
+   <label class="row" style="gap:8px"><input type="checkbox" id="cv-gen-force"> 覆盖手动上传的封面（默认跳过，只对这一次有效）</label>
+   <div id="cv-gen-warn" class="small" style="color:var(--warn)"></div>
+   <div class="row" style="gap:8px;margin-top:14px"><button class="btn" id="cv-gen-start" onclick="cvBatch()">开始生成</button>
+   <button class="btn danger-soft" id="cv-gen-cancel" style="display:none" onclick="cvBatchCancel()">取消生成</button></div>
+  </div>
+  <div class="card" style="margin-top:16px"><h3 style="margin-top:0">进度与生成记录</h3>
+   <div id="cv-gen-status"><span class="muted small">加载中…</span></div>
+   <div class="seg" style="margin-top:12px">${[['all','全部'],['warn','提示和错误'],['error','只看错误']].map(([k,n])=>`<button type="button" class="${_cvLogFilter===k?'on':''}" onclick="_cvLogFilter='${k}';cvGenStatus()">${n}</button>`).join('')}</div>
+   <div id="cv-gen-log" style="margin-top:10px"></div>
+  </div>`;
+  cvGenStatus();clearInterval(_cvPoll);_cvPoll=setInterval(()=>{if(_cvTab==='gen')cvGenStatus()},3000);
 }
-async function coverSaveRender(){
-  try{
-    await api('/api/admin/cover/render',{method:'PUT',body:JSON.stringify({concurrency:parseInt($('#cv8-conc').value)||2,
-      font_proxy:$('#cv8-fproxy').value,font_mirror:$('#cv8-fmirror').value,
-      webp_enabled:$('#cv8-webp').checked,golden_enabled:$('#cv8-golden').checked})});
-    await api('/api/admin/settings/cover',{method:'POST',body:JSON.stringify({font_url:$('#cv8-fonturl').value})});
-    toast('渲染设置已保存');
-  }catch(e){toast(e.message)}
+function cvScope(all){$('#cv-scope-all').classList.toggle('on',all);$('#cv-scope-sel').classList.toggle('on',!all);
+  $('#cv-gen-libs').style.display=all?'none':'';cvPicked()}
+function cvPickAll(on){document.querySelectorAll('.cv-gen-pick').forEach(x=>x.checked=on);cvPicked()}
+function cvPicked(){const n=document.querySelectorAll('.cv-gen-pick:checked').length;
+  const el=$('#cv-picked');if(el)el.textContent='已选 '+n+' / '+document.querySelectorAll('.cv-gen-pick').length}
+async function cvBatch(){
+  const sel=!$('#cv-scope-all').classList.contains('on');
+  const ids=sel?[...document.querySelectorAll('.cv-gen-pick:checked')].map(x=>parseInt(x.value)):[];
+  if(sel&&!ids.length){toast('请至少选一个媒体库');return}
+  const force=$('#cv-gen-force').checked;
+  const manual=_cover.libraries.filter(l=>l.manual_cover&&(!sel||ids.includes(l.id)));
+  if(force&&manual.length)$('#cv-gen-warn').textContent='这些媒体库手动上传的封面会被替换：'+manual.map(l=>l.name).join('、');
+  try{const j=await api('/api/admin/cover/batch',{method:'POST',body:JSON.stringify({library_ids:ids,force,apply:$('#cv-gen-apply').checked})});
+    toast('开始生成（run '+j.run_id+'）');cvGenStatus()}catch(e){toast(e.message)}
 }
-async function coverFontAdd(){
-  try{const f=await api('/api/admin/cover/fonts',{method:'POST',body:JSON.stringify({name:$('#cv8-font-name').value,url:$('#cv8-font-url').value,sha256:$('#cv8-font-sha').value})});
-    toast(f.status==='ready'?'字体下载成功':'字体下载失败，已记录并回退默认');render()}catch(e){toast(e.message)}
+let _cvRunId=0;
+async function cvBatchCancel(){if(!_cvRunId)return;
+  try{await api('/api/admin/tasks/runs/'+_cvRunId+'/cancel',{method:'POST',body:'{}'});toast('正在取消…');cvGenStatus()}catch(e){toast(e.message)}}
+async function cvGenStatus(){
+  const el=$('#cv-gen-status');if(!el)return;
+  try{const j=await api('/api/admin/cover/batch-status');const runs=j.runs||[];
+    const run=runs[0];_cvRunId=run&&run.status==='running'?run.id:0;
+    const cancel=$('#cv-gen-cancel');if(cancel)cancel.style.display=_cvRunId?'':'none';
+    el.innerHTML=!run?'<span class="muted small">现在没有封面任务，也没有生成记录。</span>':
+      `<div class="row" style="gap:10px;flex-wrap:wrap"><span class="badge ${run.status==='done'?'ok':run.status==='failed'?'warn':''}">${esc(run.status)}</span>
+       <span class="small">开始于 ${esc(fmtTime(run.started_at))}${run.finished_at?' · 结束 '+esc(fmtTime(run.finished_at)):''}</span>
+       ${run.status==='running'?`<span class="small num">${run.progress||0}%</span>`:''}</div>
+       ${run.status==='running'?`<div class="cv-progress"><div style="width:${run.progress||0}%"></div></div>`:''}`;
+    const lines=runs.flatMap(r=>(r.message||'').split('\n').filter(Boolean).map(m=>({m,at:r.started_at})));
+    const show=lines.filter(({m})=>_cvLogFilter==='all'||(_cvLogFilter==='warn'?/failed|skipped|cancelled/.test(m):/failed/.test(m)));
+    $('#cv-gen-log').innerHTML=show.length?`<pre>${show.slice(0,200).map(({m})=>esc(m)).join('\n')}</pre>`:'<span class="muted small">还没有记录。</span>';
+  }catch(e){el.innerHTML='<p class="err small">'+esc(e.message)+'</p>'}
 }
-async function coverFontDl(id){try{await api('/api/admin/cover/fonts/'+id+'/download',{method:'POST',body:'{}'});render()}catch(e){toast(e.message)}}
-async function coverFontDel(id){try{await api('/api/admin/cover/fonts/'+id,{method:'DELETE'});render()}catch(e){toast(e.message)}}
+// ---- fonts tab ----
+function cvFontsTab(){
+  const fonts=_cover.fonts||[];
+  const usedBy=name=>(_cover.styles||[]).filter(s=>s.params&&s.params.fontFamily===name).map(s=>s.name);
+  $('#cv-body').innerHTML=`<div class="card">
+   <h3 style="margin-top:0">字体</h3>
+   <p class="small muted">样式里选中的字体在这里下载（校验 SHA256 与字体格式）；下载失败自动回退默认字体，不报错。</p>
+   <div class="row" style="gap:8px;flex-wrap:wrap"><input id="cv-font-sample" value="封面 Cover" maxlength="12" style="width:200px" aria-label="预览文字">
+   <span class="tiny muted">预览文字最多 12 个字</span></div>
+   <div class="cv-lib-grid" style="margin-top:14px">${fonts.map(f=>`<div class="card">
+     <div class="row" style="justify-content:space-between"><strong>${esc(f.name)}</strong>
+     ${f.status==='ready'?'<span class="badge ok">可用</span>':'<span class="badge warn">'+esc(f.status)+'</span>'}</div>
+     <div class="tiny muted">${f.size?cvFmtSize(f.size):'-'}${usedBy(f.name).length?' · 正在用于：'+esc(usedBy(f.name).join('、')):''}</div>
+     ${f.error?'<div class="tiny err">'+esc(f.error)+'</div>':''}
+     <div id="cv-font-prev-${f.id}" style="margin-top:8px"></div>
+     <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">
+       ${f.status==='ready'?`<button class="btn secondary sm" onclick="cvFontPreview(${f.id})">预览</button>`:''}
+       <button class="btn secondary sm" onclick="cvFontDl(${f.id})">${f.status==='ready'?'更新':'下载'}</button>
+       <button class="btn danger-soft sm" onclick="cvFontDel(${f.id})">删除</button></div>
+   </div>`).join('')||'<div class="empty">还没有自定义字体，封面文字用默认字体。</div>'}</div>
+   <h4>添加字体</h4>
+   <div class="form-grid">
+     <div><label>字体名称（样式里按此名选择）</label><input id="cv-font-name"></div>
+     <div><label>字体 URL（ttf/otf）</label><input id="cv-font-url"></div>
+     <div><label>SHA256（可选，校验）</label><input id="cv-font-sha"></div>
+   </div>
+   <button class="btn" style="margin-top:12px" onclick="cvFontAdd()">添加并下载</button>
+  </div>`;
+}
+async function cvFontPreview(id){
+  const el=$('#cv-font-prev-'+id);el.innerHTML='<span class="tiny muted">生成预览…</span>';
+  try{const r=await fetch('/api/admin/cover/fonts/'+id+'/preview?text='+encodeURIComponent($('#cv-font-sample').value),{headers:{'Authorization':'Bearer '+token()}});
+    if(!r.ok)throw new Error((await r.json()).error||r.status);
+    el.innerHTML=`<img alt="字体预览" style="max-width:100%;border-radius:8px" src="${URL.createObjectURL(await r.blob())}">`;
+  }catch(e){el.innerHTML='<span class="tiny err">预览失败：'+esc(e.message)+'</span>'}
+}
+async function cvFontAdd(){try{const f=await api('/api/admin/cover/fonts',{method:'POST',body:JSON.stringify({name:$('#cv-font-name').value,url:$('#cv-font-url').value,sha256:$('#cv-font-sha').value})});
+  toast(f.status==='ready'?'字体下载成功':'字体下载失败，已记录并回退默认');cvReload()}catch(e){toast(e.message)}}
+async function cvFontDl(id){try{await api('/api/admin/cover/fonts/'+id+'/download',{method:'POST',body:'{}'});cvReload()}catch(e){toast(e.message)}}
+async function cvFontDel(id){try{await api('/api/admin/cover/fonts/'+id,{method:'DELETE'});cvReload()}catch(e){toast(e.message)}}
+// ---- settings tab ----
+function cvSettingsTab(){
+  const rs=_cover.render||{};
+  $('#cv-body').innerHTML=`<div class="card"><h3 style="margin-top:0">渲染</h3>
+   <p class="small muted">生成封面占用的 CPU。</p>
+   <div class="form-grid">
+     <div><label>渲染线程池（1-8）</label><input id="cv-conc" type="number" min="1" max="8" value="${rs.concurrency||2}">
+     <div class="tiny muted">同时生成的媒体库数，调大更快但占用播放、扫描的 CPU。</div></div>
+     <div><label class="row" style="gap:8px"><input type="checkbox" id="cv-webp" ${rs.webp_enabled?'checked':''}> WebP 编码可用（关则 WebP 格式回 JPEG）</label>
+     <label class="row" style="gap:8px"><input type="checkbox" id="cv-golden" ${rs.golden_enabled?'checked':''}> 黄金角布局（关则回海报墙 2×2）</label></div>
+   </div>
+   <h4>下载字体与海报</h4>
+   <div class="form-grid">
+     <div><label>字体下载代理（http://…）</label><input id="cv-fproxy" value="${esc(rs.font_proxy||'')}">
+     <div class="tiny muted">现在使用的代理：${rs.font_proxy?esc(rs.font_proxy):'不使用代理（直接连接）'}</div></div>
+     <div><label>字体下载地址前缀（镜像）</label><input id="cv-fmirror" value="${esc(rs.font_mirror||'')}">
+     <div class="tiny muted">国内访问 GitHub 慢时填加速地址，会替换字体下载地址的域名。下载的字体都校验 sha256。</div></div>
+     <div><label>旧版默认字体 URL</label><input id="cv-fonturl" value="${esc(_cover.font_url||'')}"></div>
+   </div>
+   <button class="btn" style="margin-top:14px" onclick="cvSaveRender()">保存设置</button>
+   <span class="tiny muted">保存后立即生效。</span></div>`;
+}
+async function cvSaveRender(){
+  try{await api('/api/admin/cover/render',{method:'PUT',body:JSON.stringify({concurrency:parseInt($('#cv-conc').value)||2,
+      font_proxy:$('#cv-fproxy').value,font_mirror:$('#cv-fmirror').value,
+      webp_enabled:$('#cv-webp').checked,golden_enabled:$('#cv-golden').checked})});
+    await api('/api/admin/settings/cover',{method:'POST',body:JSON.stringify({font_url:$('#cv-fonturl').value})});
+    toast('封面设置已保存，立即生效');cvReload()}catch(e){toast(e.message)}
+}
 render();
 </script>
 </body>
