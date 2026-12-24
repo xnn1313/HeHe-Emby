@@ -36,6 +36,7 @@ type NFOActor struct {
 	Name        string
 	Role        string
 	Character   string
+	Thumb       string // <thumb> profile image URL (MoviePilot/Emby NFO)
 	ProviderIDs map[string]string
 }
 
@@ -66,6 +67,7 @@ type nfoXML struct {
 		} `xml:"uniqueid"`
 		TmdbID string `xml:"tmdbid"`
 		ImdbID string `xml:"imdbid"`
+		Thumb  string `xml:"thumb"`
 	} `xml:"actor"`
 }
 
@@ -201,8 +203,12 @@ func parseNFOData(data []byte) (*NFO, error) {
 		if v := strings.TrimSpace(a.ImdbID); v != "" {
 			ids["imdb"] = v
 		}
+		thumb := strings.TrimSpace(a.Thumb)
+		if !strings.HasPrefix(thumb, "http://") && !strings.HasPrefix(thumb, "https://") {
+			thumb = ""
+		}
 		n.Actors = append(n.Actors, NFOActor{Name: name, Role: role, Character: strings.TrimSpace(a.Role),
-			ProviderIDs: NormalizeProviderIDs(ids)})
+			Thumb: thumb, ProviderIDs: NormalizeProviderIDs(ids)})
 	}
 	return n, nil
 }
