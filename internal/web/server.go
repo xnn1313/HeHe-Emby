@@ -164,6 +164,8 @@ func NewHandler(d Deps) http.Handler {
 	s.registerBatch7Routes(mux)
 	s.registerBatch8Routes(mux)
 	s.registerBatch9Routes(mux)
+	s.registerBatch10PluginRoutes(mux)
+	s.registerBatch10Routes(mux)
 	mux.HandleFunc("GET /api/admin/metrics", s.requireAdmin(s.metrics))
 	mux.HandleFunc("GET /api/admin/update-check", s.requireAdmin(s.updateCheck))
 	mux.HandleFunc("GET /api/admin/now-playing", s.requireAdmin(s.nowPlaying))
