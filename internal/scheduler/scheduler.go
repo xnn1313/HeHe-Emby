@@ -293,7 +293,7 @@ func ValidateOptions(kind string, options json.RawMessage) error {
 		}
 	case KindCover:
 		for key := range opts {
-			if key != "library_ids" && key != "force" {
+			if key != "library_ids" && key != "force" && key != "apply" {
 				return fmt.Errorf("options: unknown key %q for kind %q", key, kind)
 			}
 		}
@@ -307,6 +307,12 @@ func ValidateOptions(kind string, options json.RawMessage) error {
 			var v bool
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return fmt.Errorf("options.force must be a boolean")
+			}
+		}
+		if raw, ok := opts["apply"]; ok {
+			var v bool
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return fmt.Errorf("options.apply must be a boolean")
 			}
 		}
 	case KindDBOptimize, KindCacheCleanup, KindChart:

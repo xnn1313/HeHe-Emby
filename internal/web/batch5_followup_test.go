@@ -122,6 +122,7 @@ func TestBatch5Followup(t *testing.T) {
 
 	// Person bio DTO fields.
 	keanuNum, _ := strconv.ParseInt(keanuID, 10, 64)
+	keanuNum, _ = rawPersonID(keanuNum)
 	if err := libSvc.SetPersonBio(keanuNum, "1964-09-02", "", "Beirut, Lebanon"); err != nil {
 		t.Fatal(err)
 	}

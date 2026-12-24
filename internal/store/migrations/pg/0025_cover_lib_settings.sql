@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS cover_lib_settings (
+ library_id BIGINT PRIMARY KEY,
+ subtitle TEXT NOT NULL DEFAULT '',
+ excluded BIGINT NOT NULL DEFAULT 0,
+ updated_at BIGINT NOT NULL DEFAULT 0);
