@@ -123,6 +123,12 @@ func (s *server) createLibrary(w http.ResponseWriter, r *http.Request) {
 		if req.DynamicRules != nil {
 			rules = *req.DynamicRules
 		}
+		if rules.Chart != nil {
+			if err := rules.Chart.Validate(); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
 		lib, err := s.deps.Library.CreateDynamicLibrary(req.Name, rules)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -185,6 +191,12 @@ func (s *server) updateLibrary(w http.ResponseWriter, r *http.Request) {
 	for _, p := range req.Paths {
 		if info, err := os.Stat(p); err != nil || !info.IsDir() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is not a directory: " + p})
+			return
+		}
+	}
+	if req.DynamicRules != nil && req.DynamicRules.Chart != nil {
+		if err := req.DynamicRules.Chart.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 	}
@@ -402,6 +414,17 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 	// Dynamic library: items come from rules across all libraries.
 	if lib, err := s.deps.Library.GetLibrary(libID); err == nil {
 		if rules, ok := library.ParseDynamicRules(lib.DynamicRules); ok {
+			if rules.Chart != nil {
+				visible, restricted := visibleFor(currentUser(r))
+				items, total, err := s.deps.Library.ChartItemsPage(*rules.Chart, limit, offset, userID, visible, restricted)
+				if err != nil {
+					writeErr(w, err)
+					return
+				}
+				stripSummaryPaths(items, currentUser(r), s.browseSettings().HidePathNonAdmin)
+				writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+				return
+			}
 			lq := rules.ToQuery(userID, limit, offset)
 			restrictQuery(&lq, currentUser(r))
 			if q.Get("sort") != "" {
