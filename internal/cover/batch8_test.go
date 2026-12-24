@@ -55,8 +55,8 @@ func batch8Setup(t *testing.T) (*Service, *library.Service, int64, int64) {
 
 func TestBatch8StylesOverridePresets(t *testing.T) {
 	svc, _, a, b := batch8Setup(t)
-	if len(Schema()) != 34 {
-		t.Fatalf("schema fields = %d, want 34", len(Schema()))
+	if len(Schema()) != 35 {
+		t.Fatalf("schema fields = %d, want 35", len(Schema()))
 	}
 	styles, err := svc.ListStyles()
 	if err != nil {
