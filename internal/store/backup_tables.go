@@ -27,7 +27,7 @@ func init() {
 		"items", "item_files", "item_images", "item_tags", "item_markers", "scans", "scan_runs",
 		"people", "item_people",
 		"user_data", "person_user_data", "user_prefs", "display_prefs",
-		"settings", "notify_switches", "webhooks", "cover_styles", "cover_overrides", "cover_fonts", "chart_cache",
+		"settings", "notify_switches", "webhooks", "cover_styles", "cover_overrides", "cover_fonts", "chart_cache", "cover_lib_settings",
 		"plugins", "plugin_repos", "plugin_ops", "scheduler_tasks", "scheduler_runs",
 		"activity_events", "login_failures", "metrics_samples", "usage_counts", "probe_failures",
 	} {

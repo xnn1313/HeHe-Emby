@@ -53,6 +53,10 @@ func TestBatch1ClientFlow(t *testing.T) {
 	os.MkdirAll(showDir, 0o755)
 	os.WriteFile(filepath.Join(showDir, "Show.S01E01.mkv"), []byte("e1"), 0o644)
 	os.WriteFile(filepath.Join(showDir, "Show.S01E02.mkv"), []byte("e2"), 0o644)
+	// Episode still sidecar (stored as Thumb) + series backdrop:
+	// Hills continue-watching needs a Primary tag on the episode.
+	os.WriteFile(filepath.Join(showDir, "Show.S01E01.jpg"), []byte("still"), 0o644)
+	os.WriteFile(filepath.Join(media, "Show (2023)", "fanart.jpg"), []byte("backdrop"), 0o644)
 	specialDir := filepath.Join(media, "Show (2023)", "Season 0")
 	os.MkdirAll(specialDir, 0o755)
 	os.WriteFile(filepath.Join(specialDir, "Show.S00E01.mkv"), []byte("sp"), 0o644)
@@ -251,6 +255,43 @@ func TestBatch1ClientFlow(t *testing.T) {
 	}
 	if _, ok := resume["StartIndex"]; !ok {
 		t.Fatalf("resume envelope missing StartIndex: %v", resume)
+	}
+	// Hills continue-watching card: episode Thumb aliased to Primary,
+	// parent/series thumb falls back to the series backdrop.
+	epDTO := resumeItems[0].(map[string]any)
+	epTags, _ := epDTO["ImageTags"].(map[string]any)
+	if epTags["Primary"] == nil || epTags["Primary"] != epTags["Thumb"] {
+		t.Fatalf("resume episode ImageTags = %v, want Primary==Thumb", epTags)
+	}
+	if epDTO["ParentThumbImageTag"] == nil || epDTO["SeriesThumbImageTag"] == nil {
+		t.Fatalf("resume episode parent/series thumb missing: %v", epDTO)
+	}
+	rec = doRaw(t, h, "GET", "/emby/Items/"+epIDs[1]+"/Images/Primary", nil, embyAuth)
+	if rec.Code != 200 {
+		t.Fatalf("episode Primary image = %d", rec.Code)
+	}
+	// Hills detail continue-watching: NextUp?SeriesId must carry the
+	// same image fields as Resume/Episodes (Thumb aliased to Primary,
+	// parent/series thumb), not the bare item DTO.
+	rec = doRaw(t, h, "GET", "/emby/Shows/NextUp?SeriesId="+seriesID+"&UserId="+userID, nil, embyAuth)
+	nextItems := jsonOf(t, rec)["Items"].([]any)
+	// SeriesId NextUp returns the next episode onward (Hills rail),
+	// not a single episode.
+	if len(nextItems) < 2 || nextItems[0].(map[string]any)["Id"] != epIDs[1] ||
+		nextItems[1].(map[string]any)["Id"] != epIDs[2] {
+		t.Fatalf("nextup series = %v, want S01E01,S01E02,...", nextItems)
+	}
+	rec = doRaw(t, h, "GET", "/emby/Shows/NextUp?SeriesId="+seriesID+"&UserId="+userID+"&Limit=1", nil, embyAuth)
+	if got := jsonOf(t, rec)["Items"].([]any); len(got) != 1 {
+		t.Fatalf("nextup Limit=1 = %v, want 1 item", got)
+	}
+	nextDTO := nextItems[0].(map[string]any)
+	nextTags, _ := nextDTO["ImageTags"].(map[string]any)
+	if nextTags["Primary"] == nil || nextTags["Primary"] != nextTags["Thumb"] {
+		t.Fatalf("nextup episode ImageTags = %v, want Primary==Thumb", nextTags)
+	}
+	if nextDTO["ParentThumbImageTag"] == nil || nextDTO["SeriesThumbImageTag"] == nil {
+		t.Fatalf("nextup episode parent/series thumb missing: %v", nextDTO)
 	}
 	rec = doRaw(t, h, "POST", "/emby/Users/"+userID+"/PlayedItems/"+epIDs[1], nil, embyAuth)
 	if rec.Code != 204 {

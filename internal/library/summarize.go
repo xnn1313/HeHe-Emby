@@ -232,19 +232,20 @@ func (s *Service) ImageTags(itemID int64) map[string]string {
 func (s *Service) ImageTagsBatch(itemIDs []int64) map[int64]map[string]string {
 	out := map[int64]map[string]string{}
 	inChunks(dedupeIDs(itemIDs), func(chunk []int64) {
-		rows, err := s.db().Query(`SELECT item_id, type, path FROM item_images
-			WHERE item_id IN (`+placeholders(len(chunk))+`) ORDER BY item_id, type, id`, anyIDs(chunk)...)
+		rows, err := s.db().Query(`SELECT ii.item_id, ii.type, ii.path, i.type FROM item_images ii
+			JOIN items i ON i.id = ii.item_id
+			WHERE ii.item_id IN (`+placeholders(len(chunk))+`) ORDER BY ii.item_id, ii.type, ii.id`, anyIDs(chunk)...)
 		if err != nil {
 			return
 		}
 		type img struct {
-			itemID    int64
-			typ, path string
+			itemID          int64
+			typ, path, kind string
 		}
 		var imgs []img
 		for rows.Next() {
 			var im img
-			if rows.Scan(&im.itemID, &im.typ, &im.path) == nil {
+			if rows.Scan(&im.itemID, &im.typ, &im.path, &im.kind) == nil {
 				imgs = append(imgs, im)
 			}
 		}
@@ -258,12 +259,27 @@ func (s *Service) ImageTagsBatch(itemIDs []int64) map[int64]map[string]string {
 			if _, dup := tags[im.typ]; dup {
 				continue // first image per type wins (Backdrop may have several)
 			}
-			key := im.path
+			key := "img-v2|" + im.path
 			if info, err := os.Stat(im.path); err == nil {
 				key = fmt.Sprintf("%s|%d|%d", im.path, info.Size(), info.ModTime().UnixNano())
 			}
 			sum := sha256.Sum256([]byte(key))
 			tags[im.typ] = hex.EncodeToString(sum[:8])
+		}
+		// Episode stills are stored as Thumb (sidecar .jpg), but Emby
+		// clients (Hills continue-watching) look for Primary. Alias
+		// Primary<->Thumb for episodes; ImagePath already falls back.
+		for _, im := range imgs {
+			if im.kind != "episode" {
+				continue
+			}
+			tags := out[im.itemID]
+			if tags["Primary"] == "" && tags["Thumb"] != "" {
+				tags["Primary"] = tags["Thumb"]
+			}
+			if tags["Thumb"] == "" && tags["Primary"] != "" {
+				tags["Thumb"] = tags["Primary"]
+			}
 		}
 	})
 	return out
@@ -301,4 +317,54 @@ func (s *Service) FirstUnwatchedEpisode(seriesID, userID int64) (*Item, *UserDat
 			PositionTicks: pos.Int64, UpdatedAt: updated.Int64}
 	}
 	return &it, ud, hasPrimary == 1, nil
+}
+
+// NextUpEpisodes returns up to limit unwatched episodes of one series
+// starting at the first unwatched (the user's next episode), in
+// season/episode order; specials sort after regular seasons. Hills'
+// detail continue-watching rail renders this list, so SeriesId
+// NextUp must not stop at a single episode. No progress -> S01E01 on.
+func (s *Service) NextUpEpisodes(seriesID, userID int64, limit, startIndex int) ([]ItemSummary, int, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if startIndex < 0 {
+		startIndex = 0
+	}
+	rows, err := s.db().Query("SELECT "+prefixCols("i", itemCols)+`
+		FROM items i
+		LEFT JOIN user_data ud ON ud.item_id = i.id AND ud.user_id = ?
+		WHERE i.type = 'episode'
+		AND (i.series_id = ? OR i.parent_id IN (SELECT id FROM items WHERE parent_id = ? AND type = 'season'))
+		AND COALESCE(ud.played, 0) = 0
+		ORDER BY CASE WHEN i.season_number = 0 THEN 1 ELSE 0 END,
+			i.season_number, i.episode_number, i.sort_name, i.id`, userID, seriesID, seriesID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var all []*Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		all = append(all, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	total := len(all)
+	if startIndex > total {
+		startIndex = total
+	}
+	end := startIndex + limit
+	if end > total {
+		end = total
+	}
+	return s.summarize(all[startIndex:end], userID, nil), total, nil
 }
