@@ -30,6 +30,7 @@ const (
 	KindDBOptimize   = "db_optimize"
 	KindCacheCleanup = "cache_cleanup"
 	KindCover        = "cover"
+	KindChart        = "chart"
 )
 
 // Trigger kinds.
@@ -308,7 +309,7 @@ func ValidateOptions(kind string, options json.RawMessage) error {
 				return fmt.Errorf("options.force must be a boolean")
 			}
 		}
-	case KindDBOptimize, KindCacheCleanup:
+	case KindDBOptimize, KindCacheCleanup, KindChart:
 		for key := range opts {
 			return fmt.Errorf("options: unknown key %q for kind %q", key, kind)
 		}
@@ -501,7 +502,7 @@ func categoryForKind(kind string) string {
 
 func validKind(kind string) bool {
 	switch kind {
-	case KindScan, KindScrape, KindProbe, KindBackup, KindDBOptimize, KindCacheCleanup, KindCover:
+	case KindScan, KindScrape, KindProbe, KindBackup, KindDBOptimize, KindCacheCleanup, KindCover, KindChart:
 		return true
 	}
 	return false
@@ -578,6 +579,7 @@ func (s *Service) SeedDefaults() {
 		{Name: "定时扫库（全部）", Kind: KindScan, IntervalMinutes: 720, Enabled: false},
 		{Name: "定时备份", Kind: KindBackup, IntervalMinutes: 1440, Enabled: false},
 		{Name: "数据库优化", Kind: KindDBOptimize, IntervalMinutes: 10080, Enabled: false},
+		{Name: "榜单刷新", Kind: KindChart, IntervalMinutes: 360, Enabled: true},
 	}
 	for _, t := range defaults {
 		t.Triggers = []Trigger{{Kind: TriggerInterval, IntervalMinutes: t.IntervalMinutes}}
