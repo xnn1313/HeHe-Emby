@@ -344,6 +344,9 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /emby/Users/{id}/Items/{itemId}/UserData", s.requireAuth(s.embyUserDataWrite))
 	mux.HandleFunc("DELETE /emby/Users/{id}/Items/{itemId}/UserData", s.requireAuth(s.embyUserDataWrite))
 	mux.HandleFunc("GET /emby/Library/VirtualFolders", s.requireAdmin(s.embyVirtualFolders))
+	mux.HandleFunc("GET /emby/Library/VirtualFolders/Query", s.requireAdmin(s.embyVirtualFoldersQuery))
+	mux.HandleFunc("GET /emby/Library/SelectableMediaFolders", s.requireAdmin(s.embySelectableMediaFolders))
+	mux.HandleFunc("GET /emby/Users/Query", s.requireAdmin(s.embyUsersQuery))
 	mux.HandleFunc("POST /emby/Library/Refresh", s.requireAdmin(s.embyLibraryRefresh))
 	mux.HandleFunc("GET /emby/System/Configuration", s.requireAdmin(s.embySystemConfiguration))
 	mux.HandleFunc("GET /emby/Items/{id}/Images/{type}/{index}", s.requireAuth(s.itemImage))
@@ -1029,6 +1032,7 @@ var embySegmentCanon = map[string]string{
 	"playeditems": "PlayedItems", "favoriteitems": "FavoriteItems",
 	"userdata": "UserData", "library": "Library",
 	"virtualfolders": "VirtualFolders", "refresh": "Refresh",
+	"selectablemediafolders": "SelectableMediaFolders", "query": "Query",
 	"ping": "Ping", "me": "Me", "auth": "Auth", "keys": "Keys", "plugins": "Plugins", "scheduledtasks": "ScheduledTasks", "syncmediainfo": "SyncMediaInfo",
 	"media": "Media", "updated": "Updated",
 }
@@ -1054,9 +1058,36 @@ var embyQueryCanon = map[string]string{
 	"static": "Static", "format": "Format",
 }
 
+// embyRootSegments are the capitalized Emby API roots real Emby also
+// serves without the /emby prefix (MoviePilot calls /Users and
+// /System/Info at the root). Single-segment lowercase spellings are
+// frontend SPA routes (/library etc.) and must not be rewritten;
+// multi-segment lowercase spellings whose second segment is a known
+// Emby segment (/system/info, /users/query,
+// /library/selectablemediafolders) are API calls and route too.
+var embyRootSegments = map[string]bool{
+	"Users": true, "System": true, "Library": true, "Items": true,
+	"Shows": true, "Sessions": true, "Persons": true, "Genres": true,
+	"Studios": true, "Search": true, "DisplayPreferences": true,
+	"Branding": true, "Auth": true, "Plugins": true,
+	"ScheduledTasks": true, "UserViews": true,
+}
+
 func embyCaseInsensitive(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
+		if seg, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/"); embyRootSegments[seg] {
+			path = "/emby" + path
+			r.URL.Path = path
+		} else if canon, ok := embySegmentCanon[strings.ToLower(seg)]; ok && embyRootSegments[canon] && rest != "" {
+			// Lowercase root alias: only when the second segment is a
+			// known Emby segment, so SPA routes like /library/{id}
+			// (unknown second segment) stay untouched.
+			if second, _, _ := strings.Cut(rest, "/"); embySegmentCanon[strings.ToLower(second)] != "" {
+				path = "/emby" + path
+				r.URL.Path = path
+			}
+		}
 		lower := strings.ToLower(path)
 		if strings.HasPrefix(lower, "/emby/") || strings.HasPrefix(lower, "/system/") {
 			segs := strings.Split(path, "/")
