@@ -583,11 +583,30 @@ func (s *server) itemImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !s.canSeeItem(currentUser(r), id) {
-		http.NotFound(w, r)
+	typ := r.PathValue("type")
+	if pid, isPerson := rawPersonID(id); isPerson && strings.EqualFold(typ, "Primary") {
+		// Person namespace: never fall through to the colliding item.
+		visible, restricted := visibleFor(currentUser(r))
+		if !s.deps.Library.PersonVisible(pid, visible, restricted) {
+			http.NotFound(w, r)
+			return
+		}
+		path, err := s.deps.Library.PersonImagePath(pid)
+		if err != nil || path == "" {
+			http.NotFound(w, r)
+			return
+		}
+		s.serveImagePath(w, r, path)
 		return
 	}
-	typ := r.PathValue("type")
+	if !s.canSeeItem(currentUser(r), id) {
+		// Person-as-item avatar fetch (see fallback below).
+		visible, restricted := visibleFor(currentUser(r))
+		if !(strings.EqualFold(typ, "Primary") && s.deps.Library.PersonVisible(id, visible, restricted)) {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	for _, canon := range []string{"Primary", "Backdrop", "Thumb", "Logo", "Banner", "Art", "Disc"} {
 		if strings.EqualFold(typ, canon) {
 			typ = canon
@@ -596,13 +615,34 @@ func (s *server) itemImage(w http.ResponseWriter, r *http.Request) {
 	}
 	path, err := s.deps.Library.ImagePath(id, typ)
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		// VidHub/Emby clients fetch cast avatars as
+		// /Items/{personId}/Images/Primary; fall back to the person.
+		if typ == "Primary" {
+			visible, restricted := visibleFor(currentUser(r))
+			if s.deps.Library.PersonVisible(id, visible, restricted) {
+				if pp, perr := s.deps.Library.PersonImagePath(id); perr == nil && pp != "" {
+					path, err = pp, nil
+				}
+			}
+		}
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
 	}
+	s.serveImagePath(w, r, path)
+}
+
+// serveImagePath serves a local or remote image path, proxying remote
+// URLs through the cache (clients may not reach image.tmdb.org).
+func (s *server) serveImagePath(w http.ResponseWriter, r *http.Request, path string) {
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
-		// Link image mode: art lives at the remote URL.
-		http.Redirect(w, r, path, http.StatusFound)
-		return
+		local, err := s.deps.Library.FetchRemoteImage(path)
+		if err != nil {
+			http.Redirect(w, r, path, http.StatusFound)
+			return
+		}
+		path = local
 	}
 	qw, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
 	maxWidth, format := display.EffectiveImageParams(s.browseSettings(), qw, r.Header.Get("Accept"), r.URL.Query().Get("format"))

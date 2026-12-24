@@ -295,8 +295,12 @@ func (s *server) personImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
-		http.Redirect(w, r, path, http.StatusFound)
-		return
+		local, err := s.deps.Library.FetchRemoteImage(path)
+		if err != nil {
+			http.Redirect(w, r, path, http.StatusFound)
+			return
+		}
+		path = local
 	}
 	qw, _ := strconv.Atoi(r.URL.Query().Get("maxWidth"))
 	maxWidth, format := display.EffectiveImageParams(s.browseSettings(), qw, r.Header.Get("Accept"), r.URL.Query().Get("format"))
