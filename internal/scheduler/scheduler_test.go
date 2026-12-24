@@ -100,7 +100,7 @@ func TestSchedulerRun(t *testing.T) {
 	}, nil)
 	svc.SeedDefaults()
 	tasks, err := svc.ListTasks()
-	if err != nil || len(tasks) != 3 {
+	if err != nil || len(tasks) != 4 {
 		t.Fatalf("seeded tasks = %d, %v", len(tasks), err)
 	}
 	run, err := svc.RunNow(tasks[0].ID)
@@ -306,10 +306,10 @@ func TestSeedDefaultsBuiltin(t *testing.T) {
 	svc := NewService(holder, okHandler(nil), nil)
 	svc.SeedDefaults()
 	tasks, err := svc.ListTasks()
-	if err != nil || len(tasks) != 3 {
+	if err != nil || len(tasks) != 4 {
 		t.Fatalf("tasks = %d, %v", len(tasks), err)
 	}
-	wantCategory := map[string]string{KindScan: "scan", KindBackup: "backup", KindDBOptimize: "maintenance"}
+	wantCategory := map[string]string{KindScan: "scan", KindBackup: "backup", KindDBOptimize: "maintenance", KindChart: "maintenance"}
 	for _, task := range tasks {
 		if task.Origin != OriginBuiltin {
 			t.Errorf("task %s origin = %q, want builtin", task.Name, task.Origin)
