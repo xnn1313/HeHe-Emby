@@ -30,6 +30,34 @@ import (
 
 const embyServerID = "heheemby"
 
+// Person IDs share the Emby item-ID space in clients, but people and
+// items are separate tables with overlapping autoincrement IDs (person
+// 31 vs episode 31): clients fetching /Items/{personId}/Images/Primary
+// got the episode thumb. Offset person IDs on the Emby surface.
+const personIDOffset = 10000000
+
+func personEmbyID(id int64) int64 { return id + personIDOffset }
+
+// rawPersonID maps an Emby-surface ID back; ok=false for plain item IDs.
+func rawPersonID(id int64) (int64, bool) {
+	if id >= personIDOffset {
+		return id - personIDOffset, true
+	}
+	return id, false
+}
+
+// personImageTag hashes the image path (remote URL or local mtime) with
+// a version salt so fixing avatar serving invalidates client caches
+// (the old constant "1" never did).
+func personImageTag(p library.Person) string {
+	key := "person-v2|" + p.ImagePath
+	if info, err := os.Stat(p.ImagePath); err == nil {
+		key += "|" + strconv.FormatInt(info.ModTime().UnixNano(), 10)
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}
+
 func embyUserDTO(u *auth.User) map[string]any {
 	dto := map[string]any{
 		"Id":                    strconv.FormatInt(u.ID, 10),
@@ -247,6 +275,22 @@ func (s *server) embySummaryDTO(sum library.ItemSummary) map[string]any {
 				dto["ParentBackdropItemId"] = strconv.FormatInt(sum.SeriesID, 10)
 			}
 		}
+		// Continue-watching cards fall back to the series thumb when an
+		// episode has no still; seasons rarely carry their own Thumb,
+		// so use the series Backdrop (16:9) as Parent/Series thumb.
+		thumb := sum.SeriesImageTags["Thumb"]
+		if thumb == "" {
+			thumb = sum.SeriesImageTags["Backdrop"]
+		}
+		if thumb != "" {
+			dto["SeriesThumbImageTag"] = thumb
+			if dto["ParentThumbImageTag"] == nil {
+				dto["ParentThumbImageTag"] = thumb
+				if sum.SeriesID > 0 {
+					dto["ParentThumbItemId"] = strconv.FormatInt(sum.SeriesID, 10)
+				}
+			}
+		}
 	}
 	dto["MediaSourceCount"] = sum.Versions
 	dto["PlayAccess"] = "Full"
@@ -345,6 +389,24 @@ func (s *server) embyUsers(w http.ResponseWriter, r *http.Request) {
 		out = append(out, embyUserDTO(&users[i]))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// embyUsersQuery is the QueryResult-wrapped form (Users/Query ->
+// Items + TotalRecordCount) MoviePilot reads for the user count.
+func (s *server) embyUsersQuery(w http.ResponseWriter, r *http.Request) {
+	users, err := s.deps.Auth.ListUsers()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := []map[string]any{}
+	for i := range users {
+		out = append(out, embyUserDTO(&users[i]))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"Items":            out,
+		"TotalRecordCount": len(out),
+	})
 }
 
 func (s *server) embyUser(w http.ResponseWriter, r *http.Request) {
@@ -626,11 +688,22 @@ func (s *server) embyNextUp(w http.ResponseWriter, r *http.Request) {
 		if user != nil {
 			userID = user.ID
 		}
-		// One query for the first unwatched episode (batch 4a; this
-		// used to GetItem every season and episode until a hit).
+		// Unwatched episodes from the next one onward (Limit,
+		// default 10): Hills' detail continue-watching rail shows
+		// several, like a real Emby server. Summary DTO, same as
+		// Resume/Episodes, so Thumb stills alias to Primary.
 		if s.canSeeItem(user, seriesID) {
-			if ep, ud, hasPrimary, err := s.deps.Library.FirstUnwatchedEpisode(seriesID, userID); err == nil {
-				items = append(items, s.embyItemDTO(*ep, hasPrimary, ud))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("Limit"))
+			startIndex, _ := strconv.Atoi(r.URL.Query().Get("StartIndex"))
+			if summaries, total, err := s.deps.Library.NextUpEpisodes(seriesID, userID, limit, startIndex); err == nil {
+				for _, sum := range summaries {
+					items = append(items, s.embySummaryDTO(sum))
+				}
+				applyDTOOptions(items, r, currentUser(r))
+				writeJSON(w, http.StatusOK, map[string]any{
+					"Items": items, "TotalRecordCount": total, "StartIndex": startIndex,
+				})
+				return
 			}
 		}
 	}
@@ -716,7 +789,8 @@ func (s *server) embyItems(w http.ResponseWriter, r *http.Request) {
 		if len(lq.PersonIDs) > 0 {
 			keep := map[int64]bool{}
 			for _, id := range lq.PersonIDs {
-				keep[id] = true
+				raw, _ := rawPersonID(id)
+				keep[raw] = true
 			}
 			filtered := people[:0]
 			for _, p := range people {
@@ -911,15 +985,13 @@ func (s *server) embyItemDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	people := []map[string]any{}
 	for _, p := range detail.People {
-		person := map[string]any{"Id": strconv.FormatInt(p.ID, 10), "Name": p.Name, "Role": p.Character, "Type": p.Role}
+		person := map[string]any{"Id": strconv.FormatInt(personEmbyID(p.ID), 10), "Name": p.Name, "Role": p.Character, "Type": p.Role}
 		if ids := embyProviderIds(p); ids != nil {
 			person["ProviderIds"] = ids
 		}
 		if p.HasImage {
-			person["PrimaryImageTag"] = "1"
-			if info, err := os.Stat(p.ImagePath); err == nil {
-				person["PrimaryImageTag"] = strconv.FormatInt(info.ModTime().Unix(), 10)
-			}
+			person["PrimaryImageTag"] = personImageTag(p)
+			person["ImageTags"] = map[string]string{"Primary": person["PrimaryImageTag"].(string)}
 		}
 		people = append(people, person)
 	}
@@ -1807,9 +1879,10 @@ func (s *server) embyMarkFavorite(w http.ResponseWriter, r *http.Request, fav bo
 		// Not a visible item: maybe a Person (clients favorite people
 		// through the same endpoint). Person favorites survive merges.
 		visible, restricted := visibleFor(user)
-		if p, err := s.deps.Library.GetPerson(itemID); err == nil && !p.Hidden &&
-			s.deps.Library.PersonVisible(itemID, visible, restricted) {
-			if err := s.deps.Library.SetPersonFavorite(user.ID, itemID, fav); err != nil {
+		pid, _ := rawPersonID(itemID)
+		if p, err := s.deps.Library.GetPerson(pid); err == nil && !p.Hidden &&
+			s.deps.Library.PersonVisible(pid, visible, restricted) {
+			if err := s.deps.Library.SetPersonFavorite(user.ID, pid, fav); err != nil {
 				writeErr(w, err)
 				return
 			}
