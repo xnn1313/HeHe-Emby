@@ -48,6 +48,7 @@ type Params struct {
 	Angle         *float64 `json:"angle,omitempty"`         // -30..30 deg text tilt
 	Cols          *int     `json:"cols,omitempty"`          // 0=auto,1-6
 	FontFamily    *string  `json:"fontFamily,omitempty"`    // font library name, ""=default
+	Subtitle      *string  `json:"subtitle,omitempty"`      // per-library subtitle line (Nova)
 }
 
 var hexColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -154,6 +155,9 @@ func (p Params) Validate() error {
 			}
 		}
 	}
+	if p.Subtitle != nil && len([]rune(*p.Subtitle)) > 64 {
+		return fmt.Errorf("subtitle: too long (max 64)")
+	}
 	if p.Text != nil && len(*p.Text) > 200 {
 		return fmt.Errorf("text: too long")
 	}
@@ -174,7 +178,7 @@ func DefaultParams() Params {
 		OverlayAlpha: f(0.55), Blur: i(0), Brightness: f(1), Contrast: f(1),
 		Saturation: f(1), Animated: b(false), Format: s("webp"), Quality: i(85),
 		Width: i(600), Height: i(900), ShowCount: b(false), CountTemplate: s("{count}"), Mode: s("static"),
-		Sort: s("rating"), Posters: i(4), Angle: f(0), Cols: i(0), FontFamily: s(""),
+		Sort: s("rating"), Posters: i(4), Angle: f(0), Cols: i(0), FontFamily: s(""), Subtitle: s(""),
 	}
 }
 
@@ -221,7 +225,7 @@ type Field struct {
 
 func fp(v float64) *float64 { return &v }
 
-// Schema returns the 34-field registry (batch 8 spec) with defaults
+// Schema returns the 35-field registry (batch 8 spec) with defaults
 // taken from DefaultParams so form and renderer never drift.
 func Schema() []Field {
 	d := DefaultParams()
@@ -254,6 +258,7 @@ func Schema() []Field {
 		mk("padding", "边距", "文字", "int", nil, fp(0), fp(120)),
 		mk("showCount", "显示数量", "文字", "bool", nil, nil, nil),
 		mk("countTemplate", "数量模板", "文字", "string", nil, nil, nil),
+		mk("subtitle", "副标题", "文字", "string", nil, nil, nil),
 		mk("background", "背景色", "背景", "string", nil, nil, nil),
 		mk("overlay", "遮罩", "背景", "enum", []string{"none", "gradient", "solid"}, nil, nil),
 		mk("overlayAlpha", "遮罩透明度", "背景", "float", nil, fp(0), fp(1)),

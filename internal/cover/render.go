@@ -283,6 +283,9 @@ func (s *Service) drawStyledText(canvas *image.RGBA, p Params, text string, scal
 		y = b.Dy() / 2
 	default:
 		y = b.Dy() - pad
+		if deref(p.Subtitle, "") != "" {
+			y -= int(size * 0.55)
+		}
 	}
 	angle := deref(p.Angle, 0)
 	drawAt := func(col color.Color, dx, dy int) {
@@ -327,7 +330,52 @@ func (s *Service) drawStyledText(canvas *image.RGBA, p Params, text string, scal
 			}
 		}
 	}
-	drawAt(parseColor(deref(p.TextColor, "#ffffff"), color.RGBA{255, 255, 255, 255}), 0, 0)
+	fg := parseColor(deref(p.TextColor, "#ffffff"), color.RGBA{255, 255, 255, 255})
+	drawAt(fg, 0, 0)
+	// fontWeight: synthetic bold via offset passes (no multi-weight
+	// font files in the library); 700+ visibly thickens, 900 more.
+	weight := deref(p.FontWeight, 700)
+	if weight >= 600 {
+		drawAt(fg, 1, 0)
+	}
+	if weight >= 800 {
+		drawAt(fg, 0, 1)
+		drawAt(fg, 1, 1)
+	}
+	// Subtitle (Nova): uppercase, letter-spaced, ~42% title size.
+	if sub := strings.TrimSpace(deref(p.Subtitle, "")); sub != "" {
+		sub = strings.ToUpper(sub)
+		spaced := strings.Join(strings.Split(sub, ""), " ")
+		subSize := size * 0.42
+		if subSize < 10 {
+			subSize = 10
+		}
+		if sface, err := loadFace(fp, subSize); err == nil {
+			sd := &font.Drawer{Dst: canvas, Face: sface}
+			sw := sd.MeasureString(spaced).Ceil()
+			var sx int
+			switch deref(p.Align, "center") {
+			case "left":
+				sx = pad
+			case "right":
+				sx = b.Dx() - pad - sw
+			default:
+				sx = (b.Dx() - sw) / 2
+			}
+			sy := y + int(size*0.55)
+			if deref(p.Vertical, "bottom") == "top" {
+				sy = y + int(size*0.62)
+			}
+			if deref(p.Shadow, true) {
+				sd.Src = image.NewUniform(color.RGBA{0, 0, 0, 200})
+				sd.Dot = fixed.P(sx+1, sy+1)
+				sd.DrawString(spaced)
+			}
+			sd.Src = image.NewUniform(fg)
+			sd.Dot = fixed.P(sx, sy)
+			sd.DrawString(spaced)
+		}
+	}
 }
 
 func encodeCanvas(canvas *image.RGBA, p Params) ([]byte, string, error) {
@@ -440,8 +488,16 @@ type BatchResult struct {
 
 // BatchGenerate renders covers for libraries on the render thread
 // pool, skipping manual covers unless force. Cancellation keeps
-// completed libraries; unstarted ones report cancelled.
+// completed libraries; unstarted ones report cancelled. Empty ids
+// = all libraries: excluded ones are skipped (Nova); explicitly
+// selected excluded libraries still generate. apply=false stages
+// output only (Nova "只生成文件，不设为封面").
 func (s *Service) BatchGenerate(ctx context.Context, ids []int64, force bool, progress func(int)) ([]BatchResult, error) {
+	return s.BatchGenerateApply(ctx, ids, force, true, progress)
+}
+
+func (s *Service) BatchGenerateApply(ctx context.Context, ids []int64, force, apply bool, progress func(int)) ([]BatchResult, error) {
+	explicit := len(ids) > 0
 	if len(ids) == 0 {
 		libs, err := s.lib.ListLibraries()
 		if err != nil {
@@ -490,12 +546,21 @@ func (s *Service) BatchGenerate(ctx context.Context, ids []int64, force bool, pr
 				results[i] = BatchResult{id, "skipped-manual", ""}
 				return
 			}
+			if !explicit && s.GetLibSettings(id).Excluded {
+				results[i] = BatchResult{id, "skipped-excluded", ""}
+				return
+			}
 			p, _ := s.EffectiveFor(id)
-			if _, err := s.GenerateWithParams(id, p); err != nil {
+			if apply {
+				_, err = s.GenerateWithParams(id, p)
+			} else {
+				_, err = s.GenerateOnly(id, p)
+			}
+			if err != nil {
 				results[i] = BatchResult{id, "failed", err.Error()}
 				return
 			}
-			if force {
+			if force && apply {
 				_ = s.lib.SetManualCover(id, false)
 			}
 			results[i] = BatchResult{id, "done", ""}

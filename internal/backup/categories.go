@@ -31,7 +31,7 @@ var Categories = []Category{
 	{Key: "items", Name: "条目", Tables: []string{"items", "item_files", "item_images", "item_tags", "item_markers", "scans", "scan_runs"}},
 	{Key: "people", Name: "人物", Tables: []string{"people", "item_people"}},
 	{Key: "userdata", Name: "观看数据", Tables: []string{"user_data", "person_user_data", "user_prefs", "display_prefs"}},
-	{Key: "settings", Name: "系统设置", Tables: []string{"settings", "notify_switches", "webhooks", "cover_styles", "cover_overrides", "cover_fonts", "chart_cache"}},
+	{Key: "settings", Name: "系统设置", Tables: []string{"settings", "notify_switches", "webhooks", "cover_styles", "cover_overrides", "cover_fonts", "chart_cache", "cover_lib_settings"}},
 	{Key: "plugins", Name: "插件", Tables: []string{"plugins", "plugin_repos", "plugin_ops"}},
 	{Key: "tasks", Name: "计划任务", Tables: []string{"scheduler_tasks", "scheduler_runs"}},
 	{Key: "activity", Name: "活动与日志数据", Tables: []string{"activity_events", "login_failures", "metrics_samples", "usage_counts", "probe_failures"}},

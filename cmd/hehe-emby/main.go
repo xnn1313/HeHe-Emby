@@ -44,7 +44,7 @@ import (
 	"hehe-emby/internal/web"
 )
 
-const version = "0.25.0"
+const version = "0.26.7"
 
 func main() {
 	if err := run(); err != nil {
@@ -806,13 +806,15 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 		var opts struct {
 			LibraryIDs []int64 `json:"library_ids"`
 			Force      bool    `json:"force"`
+			Apply      *bool   `json:"apply"`
 		}
 		_ = json.Unmarshal(scheduler.OptionsFromContext(ctx), &opts)
 		ids := opts.LibraryIDs
 		if libraryID > 0 && len(ids) == 0 {
 			ids = []int64{libraryID}
 		}
-		results, err := coverSvc.BatchGenerate(ctx, ids, opts.Force, progress)
+		apply := opts.Apply == nil || *opts.Apply
+		results, err := coverSvc.BatchGenerateApply(ctx, ids, opts.Force, apply, progress)
 		lines := []string{}
 		var done, skipped, failed int
 		for _, r := range results {
@@ -824,7 +826,7 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 			switch r.Status {
 			case "done":
 				done++
-			case "skipped-manual":
+			case "skipped-manual", "skipped-excluded":
 				skipped++
 			case "failed":
 				failed++
