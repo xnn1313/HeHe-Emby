@@ -224,7 +224,7 @@ func TestBatch5bDedupSelfCheckPending(t *testing.T) {
 		"/admin/pending", "/admin/selfcheck",
 		"admPending", "admSelfCheck", "pendingApply",
 		"/api/admin/pending-identification", "/api/admin/self-check",
-		"没有待识别条目",
+		"没有未匹配条目",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("admin UI missing %q", want)
