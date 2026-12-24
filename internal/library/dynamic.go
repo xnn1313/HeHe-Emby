@@ -7,13 +7,14 @@ import (
 
 // DynamicRules describes a rule-based virtual library.
 type DynamicRules struct {
-	Type         string   `json:"type,omitempty"` // movie | series | "" (both)
-	Genres       []string `json:"genres,omitempty"`
-	YearMin      int      `json:"year_min,omitempty"`
-	YearMax      int      `json:"year_max,omitempty"`
-	RatingMin    float64  `json:"rating_min,omitempty"`
-	RatingSource string   `json:"rating_source,omitempty"` // tmdb | douban | mdblist
-	Sort         string   `json:"sort,omitempty"`
+	Type         string       `json:"type,omitempty"` // movie | series | "" (both)
+	Genres       []string     `json:"genres,omitempty"`
+	YearMin      int          `json:"year_min,omitempty"`
+	YearMax      int          `json:"year_max,omitempty"`
+	RatingMin    float64      `json:"rating_min,omitempty"`
+	RatingSource string       `json:"rating_source,omitempty"` // tmdb | douban | mdblist
+	Sort         string       `json:"sort,omitempty"`
+	Chart        *ChartConfig `json:"chart,omitempty"` // batch10 chart source; listing switches to rank order
 }
 
 // ParseDynamicRules decodes a library's dynamic_rules JSON ("" = not dynamic).
@@ -52,6 +53,10 @@ func (s *Service) DynamicCount(r DynamicRules) (int, error) {
 
 // DynamicCountVisible counts only items in visible libraries.
 func (s *Service) DynamicCountVisible(r DynamicRules, visible []int64, restricted bool) (int, error) {
+	if r.Chart != nil {
+		_, total, err := s.ChartItemsPage(*r.Chart, 1, 0, 0, visible, restricted)
+		return total, err
+	}
 	q := r.ToQuery(0, 1, 0)
 	q.VisibleLibraryIDs, q.RestrictLibraries = visible, restricted
 	_, total, err := s.ListItems(q)

@@ -44,7 +44,7 @@ import (
 	"hehe-emby/internal/web"
 )
 
-const version = "0.23.0"
+const version = "0.25.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -797,6 +797,11 @@ func runScheduledTask(ctx context.Context, kind string, libraryID int64, progres
 			return "", err
 		}
 		return "VACUUM+ANALYZE done", nil
+	case scheduler.KindChart:
+		key, _ := st.GetSetting(scrape.SettingAPIKey)
+		refreshed, failed := libSvc.RefreshDueCharts(ctx, key)
+		progress(100)
+		return fmt.Sprintf("chart refreshed %d, failed %d (stale cache keeps serving)", refreshed, failed), nil
 	case scheduler.KindCover:
 		var opts struct {
 			LibraryIDs []int64 `json:"library_ids"`

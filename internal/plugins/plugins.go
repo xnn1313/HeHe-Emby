@@ -3,14 +3,8 @@
 package plugins
 
 import (
-	"archive/zip"
 	"bufio"
-	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -55,13 +49,16 @@ type RepoIndex struct {
 
 // Installed is a plugin row.
 type Installed struct {
-	ID          int64    `json:"id"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Enabled     bool     `json:"enabled"`
-	Manifest    Manifest `json:"manifest"`
-	InstalledAt int64    `json:"installed_at"`
-	Running     bool     `json:"running"`
+	ID            int64    `json:"id"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version"`
+	Enabled       bool     `json:"enabled"`
+	Manifest      Manifest `json:"manifest"`
+	InstalledAt   int64    `json:"installed_at"`
+	Running       bool     `json:"running"`
+	LastStartedAt int64    `json:"last_started_at"`
+	RestartCount  int64    `json:"restart_count"`
+	EventCount    int64    `json:"event_count"`
 }
 
 type proc struct {
@@ -79,6 +76,8 @@ type Manager struct {
 	mu      sync.Mutex
 	procs   map[string]*proc
 	stopped bool
+	logsMu  sync.Mutex
+	logs    map[string][]LogLine
 }
 
 func NewManager(h *store.Holder, configDir string, log *slog.Logger) *Manager {
@@ -116,130 +115,56 @@ func (m *Manager) RepoIndex() (*RepoIndex, error) {
 }
 
 func (m *Manager) verify(data []byte, entry RepoEntry) error {
-	sum := sha256.Sum256(data)
-	if entry.SHA256 != "" && !strings.EqualFold(hex.EncodeToString(sum[:]), entry.SHA256) {
-		return fmt.Errorf("sha256 mismatch")
-	}
-	pubB64 := m.setting(SettingRepoPubkey)
-	if pubB64 == "" {
-		return fmt.Errorf("plugin repo public key not configured")
-	}
-	pub, err := base64.StdEncoding.DecodeString(pubB64)
-	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return fmt.Errorf("invalid repo public key")
-	}
-	sig, err := base64.StdEncoding.DecodeString(entry.Signature)
-	if err != nil {
-		return fmt.Errorf("invalid signature encoding")
-	}
-	if !ed25519.Verify(ed25519.PublicKey(pub), data, sig) {
-		return fmt.Errorf("signature verification failed")
-	}
-	return nil
+	return verifyWithPubkey(data, entry, m.setting(SettingRepoPubkey))
 }
 
-// Install downloads, verifies and installs a plugin by name from the repo.
+// Install downloads, verifies and installs a plugin by name from the
+// legacy single repo (settings). Batch-10 multi-repo installs go
+// through InstallFromRepo.
 func (m *Manager) Install(name string) (*Installed, error) {
+	if err := ValidatePluginName(name); err != nil {
+		return nil, err
+	}
 	idx, err := m.RepoIndex()
 	if err != nil {
 		return nil, err
 	}
 	var entry *RepoEntry
 	for i := range idx.Plugins {
-		if idx.Plugins[i].Name == name {
+		if idx.Plugins[i].Name != name {
+			continue
+		}
+		if entry == nil || compareVersions(idx.Plugins[i].Version, entry.Version) > 0 {
 			entry = &idx.Plugins[i]
-			break
 		}
 	}
 	if entry == nil {
-		return nil, fmt.Errorf("plugin %q not in repo", name)
+		return nil, fmt.Errorf("%w: plugin %q in repo", ErrNotFound, name)
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Get(entry.URL)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download: http %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, err := downloadPluginZip(entry.URL)
 	if err != nil {
 		return nil, err
 	}
 	if err := m.verify(data, *entry); err != nil {
 		return nil, err
 	}
-	dest := filepath.Join(m.dir, name)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return nil, err
-	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	p, err := m.installZip(data, name, entry.Version)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		clean := filepath.Clean(f.Name)
-		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-			return nil, fmt.Errorf("unsafe zip path %q", f.Name)
-		}
-		target := filepath.Join(dest, clean)
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return nil, err
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		mode := f.Mode()
-		if mode == 0 {
-			mode = 0o644
-		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			rc.Close()
-			return nil, err
-		}
-		_, err = io.Copy(out, io.LimitReader(rc, 64<<20))
-		rc.Close()
-		out.Close()
-		if err != nil {
-			return nil, err
-		}
-	}
-	manifestBytes, err := os.ReadFile(filepath.Join(dest, "plugin.json"))
-	if err != nil {
-		return nil, fmt.Errorf("plugin.json missing: %w", err)
-	}
-	var man Manifest
-	if err := json.Unmarshal(manifestBytes, &man); err != nil {
-		return nil, err
-	}
-	if man.Name == "" {
-		man.Name = name
-	}
-	if man.Version == "" {
-		man.Version = entry.Version
-	}
-	now := time.Now().Unix()
-	_, err = m.holder.Get().DB.Exec(`INSERT INTO plugins(name, version, enabled, manifest, installed_at) VALUES (?, ?, 0, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET version = excluded.version, manifest = excluded.manifest, installed_at = excluded.installed_at`,
-		man.Name, man.Version, string(manifestBytes), now)
-	if err != nil {
-		return nil, err
-	}
-	return m.get(man.Name)
+	m.recordOp(name, "install", fmt.Sprintf("repo=default version=%s", p.Version))
+	return p, nil
 }
 
 func (m *Manager) get(name string) (*Installed, error) {
 	var p Installed
 	var enabled int
 	var manifest string
-	err := m.holder.Get().DB.QueryRow(`SELECT id, name, version, enabled, manifest, installed_at FROM plugins WHERE name = ?`, name).
-		Scan(&p.ID, &p.Name, &p.Version, &enabled, &manifest, &p.InstalledAt)
+	err := m.holder.Get().DB.QueryRow(`SELECT id, name, version, enabled, manifest, installed_at,
+		COALESCE(last_started_at, 0), COALESCE(restart_count, 0), COALESCE(event_count, 0)
+		FROM plugins WHERE name = ?`, name).
+		Scan(&p.ID, &p.Name, &p.Version, &enabled, &manifest, &p.InstalledAt,
+			&p.LastStartedAt, &p.RestartCount, &p.EventCount)
 	if err != nil {
 		return nil, err
 	}
@@ -276,27 +201,53 @@ func (m *Manager) List() ([]Installed, error) {
 
 // SetEnabled enables/disables a plugin and starts/stops its process.
 func (m *Manager) SetEnabled(name string, enabled bool) error {
+	if err := ValidatePluginName(name); err != nil {
+		return err
+	}
 	v := 0
 	if enabled {
 		v = 1
 	}
-	if _, err := m.holder.Get().DB.Exec(`UPDATE plugins SET enabled = ? WHERE name = ?`, v, name); err != nil {
+	res, err := m.holder.Get().DB.Exec(`UPDATE plugins SET enabled = ? WHERE name = ?`, v, name)
+	if err != nil {
 		return err
 	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: plugin %q", ErrNotFound, name)
+	}
 	if enabled {
-		return m.start(name)
+		if err := m.start(name); err != nil {
+			return err
+		}
+		m.recordOp(name, "enable", "")
+		return nil
 	}
 	m.stop(name)
+	m.recordOp(name, "disable", "")
 	return nil
 }
 
 // Uninstall stops and removes a plugin.
 func (m *Manager) Uninstall(name string) error {
-	m.stop(name)
-	if _, err := m.holder.Get().DB.Exec(`DELETE FROM plugins WHERE name = ?`, name); err != nil {
+	if err := ValidatePluginName(name); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(m.dir, name))
+	m.stop(name)
+	res, err := m.holder.Get().DB.Exec(`DELETE FROM plugins WHERE name = ?`, name)
+	if err != nil {
+		return err
+	}
+	// name is whitelist-validated, so this join cannot escape m.dir.
+	if err := os.RemoveAll(filepath.Join(m.dir, name)); err != nil {
+		return err
+	}
+	m.logsMu.Lock()
+	delete(m.logs, name)
+	m.logsMu.Unlock()
+	if n, _ := res.RowsAffected(); n > 0 {
+		m.recordOp(name, "uninstall", "")
+	}
+	return nil
 }
 
 // StartEnabled starts all enabled plugins (call at boot).
@@ -315,20 +266,46 @@ func (m *Manager) StartEnabled() {
 }
 
 func (m *Manager) start(name string) error {
+	if err := ValidatePluginName(name); err != nil {
+		return err
+	}
 	p, err := m.get(name)
 	if err != nil {
 		return err
 	}
+	if p.Manifest.Entry == "" {
+		return fmt.Errorf("plugin %s has no entry", name)
+	}
+	entryClean, err := safeZipPath(p.Manifest.Entry)
+	if err != nil {
+		return fmt.Errorf("plugin %s entry unsafe: %q", name, p.Manifest.Entry)
+	}
+	dir := filepath.Join(m.dir, name)
+	entry := filepath.Join(dir, filepath.FromSlash(entryClean))
+	if !strings.HasPrefix(entry, dir+string(filepath.Separator)) {
+		return fmt.Errorf("plugin %s entry escapes plugin dir: %q", name, p.Manifest.Entry)
+	}
+	// Resolve symlinks too: an entry symlink must not point outside.
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		realEntry, err := filepath.EvalSymlinks(entry)
+		if err != nil {
+			return fmt.Errorf("plugin %s entry not found: %w", name, err)
+		}
+		if !strings.HasPrefix(realEntry, realDir+string(filepath.Separator)) {
+			return fmt.Errorf("plugin %s entry escapes plugin dir: %q", name, p.Manifest.Entry)
+		}
+		entry = realEntry
+	}
+	config := "{}"
+	if raw, err := m.GetConfig(name); err == nil {
+		config = string(raw)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.procs[name]; ok {
 		return nil
 	}
-	if p.Manifest.Entry == "" {
-		return fmt.Errorf("plugin %s has no entry", name)
-	}
-	dir := filepath.Join(m.dir, name)
-	entry := filepath.Join(dir, filepath.Clean(p.Manifest.Entry))
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, entry)
 	cmd.Dir = dir
@@ -336,6 +313,7 @@ func (m *Manager) start(name string) error {
 		"PATH=" + os.Getenv("PATH"),
 		"HEHE_PLUGIN_NAME=" + name,
 		"HEHE_PLUGIN_DIR=" + dir,
+		"HEHE_PLUGIN_CONFIG=" + config,
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -347,17 +325,31 @@ func (m *Manager) start(name string) error {
 		cancel()
 		return err
 	}
-	cmd.Stderr = &logWriter{log: m.log, plugin: name}
+	cmd.Stderr = &logWriter{log: m.log, plugin: name, mgr: m}
 	if err := cmd.Start(); err != nil {
 		cancel()
+		m.appendLog(name, "system", "start failed: "+err.Error())
 		return err
 	}
 	pr := &proc{name: name, cmd: cmd, stdin: stdin, cancel: cancel}
 	m.procs[name] = pr
+	// Runtime stats: last start always; every start after the first
+	// ever counts as a restart (manual re-enable or crash recovery).
+	restartInc := int64(0)
+	if p.LastStartedAt > 0 {
+		restartInc = 1
+	}
+	if _, err := m.holder.Get().DB.Exec(
+		`UPDATE plugins SET last_started_at = ?, restart_count = restart_count + ? WHERE name = ?`,
+		time.Now().Unix(), restartInc, name); err != nil {
+		m.log.Warn("plugin stats update failed", "plugin", name, "err", err)
+	}
+	m.appendLog(name, "system", "started")
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 64<<10), 1<<20)
 		for sc.Scan() {
+			m.appendLog(name, "stdout", sc.Text())
 			m.log.Info("plugin output", "plugin", name, "line", sc.Text())
 		}
 	}()
@@ -370,6 +362,7 @@ func (m *Manager) start(name string) error {
 		stopped := m.stopped
 		m.mu.Unlock()
 		cancel()
+		m.appendLog(name, "system", "exited")
 		if !stopped {
 			m.log.Warn("plugin exited, restarting in 5s", "plugin", name)
 			time.Sleep(5 * time.Second)
@@ -437,19 +430,29 @@ func (m *Manager) Dispatch(event string, data map[string]any) {
 			continue
 		}
 		pr.mu.Lock()
-		pr.stdin.Write(append(msg, '\n'))
+		_, werr := pr.stdin.Write(append(msg, '\n'))
 		pr.mu.Unlock()
+		if werr == nil {
+			if _, err := m.holder.Get().DB.Exec(
+				`UPDATE plugins SET event_count = event_count + 1 WHERE name = ?`, p.Name); err != nil {
+				m.log.Warn("plugin event_count update failed", "plugin", p.Name, "err", err)
+			}
+		}
 	}
 }
 
 type logWriter struct {
 	log    *slog.Logger
 	plugin string
+	mgr    *Manager
 }
 
 func (w *logWriter) Write(p []byte) (int, error) {
 	for _, line := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
 		if line != "" {
+			if w.mgr != nil {
+				w.mgr.appendLog(w.plugin, "stderr", line)
+			}
 			w.log.Warn("plugin stderr", "plugin", w.plugin, "line", line)
 		}
 	}
