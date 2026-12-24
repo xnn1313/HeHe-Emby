@@ -1473,28 +1473,92 @@ async function saveCoverCfg(){
   try{await api('/api/admin/settings/cover',{method:'POST',body:JSON.stringify({font_url:$('#cv-font').value})});toast('已保存')}catch(e){toast(e.message)}
 }
 async function admPlugins(c){
-  c.innerHTML=`${pageHead('插件','仓库带 ed25519 签名校验，未签名插件不安装。')}
-    <h3>插件仓库（ed25519 签名）</h3><div class="card"><div class="form-grid">
-      <div class="full"><label>仓库索引地址（index.json）</label><input id="pl-repo" placeholder="https://…/index.json"></div>
-      <div class="full"><label>仓库公钥（base64）</label><input id="pl-pub" placeholder="base64 ed25519 公钥"></div>
-    </div><div class="row" style="margin-top:12px"><button class="btn" onclick="savePluginCfg()">保存</button></div></div>
-    <h3>可安装</h3><div id="pl-avail"><div class="empty">加载中…</div></div>
-    <h3>已安装</h3><div id="pl-inst"><div class="empty">加载中…</div></div>`;
+  c.innerHTML=`${pageHead('插件商店','多仓库目录、上传、更新与运行统计；仓库安装须 ed25519 签名校验，管理员上传未签名会标注。插件自有页面托管后置，暂不支持。')}
+    <h3>插件仓库</h3><div id="pl-repos"><div class="empty">加载中…</div></div>
+    <div class="card"><div class="form-grid">
+      <div><label>仓库名称</label><input id="pl-repo-name" placeholder="如 官方仓库"></div>
+      <div><label>仓库索引地址（index.json）</label><input id="pl-repo-url" placeholder="https://…/index.json"></div>
+      <div class="full"><label>仓库公钥（base64 ed25519）</label><input id="pl-repo-pub" placeholder="base64 公钥"></div>
+    </div><div class="row" style="margin-top:12px"><button class="btn" onclick="addPluginRepo()">添加仓库</button></div></div>
+    <h3>上传插件包</h3><div class="card"><div class="form-grid">
+      <div><label>插件 zip</label><input id="pl-up-file" type="file" accept=".zip"></div>
+      <div><label>签名（base64，可选）</label><input id="pl-up-sig" placeholder="未签名可留空，将标注未签名"></div>
+      <div class="full"><label>验签公钥（base64，填签名时必填）</label><input id="pl-up-pub"></div>
+    </div><div class="row" style="margin-top:12px"><button class="btn" onclick="uploadPlugin()">上传安装</button><span id="pl-up-note" class="tiny muted"></span></div></div>
+    <h3>商店目录</h3><div id="pl-avail"><div class="empty">加载中…</div></div>
+    <h3>已安装</h3><div id="pl-inst"><div class="empty">加载中…</div></div>
+    <h3>事件订阅目录</h3><div id="pl-events"><div class="empty">加载中…</div></div>
+    <h3>操作记录</h3><div id="pl-ops"><div class="empty">加载中…</div></div>`;
   try{
-    const cfg=await api('/api/admin/settings/plugins');
-    $('#pl-repo').value=cfg.repo_url||'';$('#pl-pub').value=cfg.repo_pubkey||'';
-    const j=await api('/api/admin/plugins');
-    const avail=j.available||[];
-    $('#pl-avail').innerHTML=avail.length?avail.map(p=>`<div class="card" style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><div><strong>${esc(p.name)}</strong> <span class="badge">v${esc(p.version)}</span></div><button class="btn sm" onclick="installPlugin('${esc(p.name)}')">安装</button></div></div>`).join(''):'<div class="empty">仓库里暂无插件（或仓库未配置）</div>';
-    const inst=j.installed||[];
-    $('#pl-inst').innerHTML=inst.length?inst.map(p=>`<div class="card" style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><div><strong>${esc(p.name)}</strong> <span class="badge">v${esc(p.version)}</span> ${p.running?'<span class="badge ok">运行中</span>':'<span class="badge">已停止</span>'}<div class="tiny muted">${esc(p.manifest.description||'')} 钩子：${(p.manifest.hooks||[]).join('、')||'全部'}</div></div><div class="row"><button class="btn secondary sm" onclick="togglePlugin('${esc(p.name)}',${p.enabled?'false':'true'})">${p.enabled?'停用':'启用'}</button><button class="btn danger-soft sm" onclick="uninstallPlugin('${esc(p.name)}')">卸载</button></div></div></div>`).join(''):'<div class="empty">还没有安装插件</div>';
+    const [repos,cat,inst,ev,ops]=await Promise.all([
+      api('/api/admin/plugins/repos').catch(()=>({repos:[]})),
+      api('/api/admin/plugins/catalog').catch(e=>({plugins:[],errors:[{repo_name:'目录',error:e.message}]})),
+      api('/api/admin/plugins').catch(()=>({installed:[]})),
+      api('/api/admin/plugins/events').catch(()=>({events:[],plugins:[]})),
+      api('/api/admin/plugins/ops').catch(()=>({ops:[]}))]);
+    const rl=repos.repos||[];
+    $('#pl-repos').innerHTML=rl.length?rl.map(r=>`<div class="card" style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><div><strong>${esc(r.name)}</strong> ${r.enabled?'<span class="badge ok">启用</span>':'<span class="badge">停用</span>'}<div class="tiny muted mono">${esc(r.url)}</div></div><div class="row"><button class="btn secondary sm" onclick="togglePluginRepo(${r.id},${r.enabled?'false':'true'})">${r.enabled?'停用':'启用'}</button><button class="btn danger-soft sm" onclick="delPluginRepo(${r.id})">删除</button></div></div></div>`).join(''):'<div class="empty">还没有仓库，先在下面添加（旧单仓库配置会自动作为默认仓库）</div>';
+    const errs=(cat.errors||[]).map(e=>`<p class="err small">仓库 ${esc(e.repo_name)}：${esc(e.error)}</p>`).join('');
+    const avail=cat.plugins||[];
+    $('#pl-avail').innerHTML=errs+(avail.length?avail.map(p=>`<div class="card" style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><div><strong>${esc(p.name)}</strong> <span class="badge">v${esc(p.version)}</span> <span class="badge blue">${esc(p.repo_name||'')}</span>${p.installed?` <span class="badge ok">已装 v${esc(p.installed_version||'')}</span>`:''}${p.update_available?' <span class="badge warn">有更新</span>':''}</div><button class="btn sm" onclick="installPluginFromRepo(${p.repo_id||0},'${esc(p.name)}')">${p.installed?'重装/更新':'安装'}</button></div></div>`).join(''):'<div class="empty">目录为空（仓库未配置或无插件）</div>');
+    const il=inst.installed||[];
+    $('#pl-inst').innerHTML=il.length?il.map(p=>`<div class="card" style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><div><strong>${esc(p.name)}</strong> <span class="badge">v${esc(p.version)}</span> ${p.running?'<span class="badge ok">运行中</span>':'<span class="badge">已停止</span>'}<div class="tiny muted">${esc((p.manifest&&p.manifest.description)||'')} 钩子：${(((p.manifest||{}).hooks)||[]).join('、')||'全部'} · 事件 ${p.event_count||0} · 重启 ${p.restart_count||0}</div></div><div class="row"><button class="btn secondary sm" onclick="pluginDetailDlg('${esc(p.name)}')">详情</button><button class="btn secondary sm" onclick="updatePlugin('${esc(p.name)}')">检查更新</button><button class="btn secondary sm" onclick="togglePlugin('${esc(p.name)}',${p.enabled?'false':'true'})">${p.enabled?'停用':'启用'}</button><button class="btn danger-soft sm" onclick="uninstallPlugin('${esc(p.name)}')">卸载</button></div></div></div>`).join(''):'<div class="empty">还没有安装插件</div>';
+    const evs=ev.events||[];
+    $('#pl-events').innerHTML=evs.length?`<div class="card">${evs.map(e=>`<div class="row" style="justify-content:space-between;padding:4px 0"><span class="small"><span class="mono">${esc(e.key||e.type||'')}</span> ${esc(e.name||e.label||'')}</span><span class="tiny muted">${(e.subscribers||[]).join('、')||'—'}${(e.wildcard_subscribers||[]).length?' · 全部：'+e.wildcard_subscribers.join('、'):''}</span></div>`).join('')}</div>`:'<div class="empty">无事件目录</div>';
+    const ol=ops.ops||[];
+    $('#pl-ops').innerHTML=ol.length?`<div class="card">${ol.map(o=>`<div class="row" style="justify-content:space-between;padding:4px 0"><span class="small"><strong>${esc(o.plugin)}</strong> ${esc(o.action)} <span class="muted">${esc(o.detail||'')}</span></span><span class="tiny muted">${esc(fmtTime(o.created_at))}</span></div>`).join('')}</div>`:'<div class="empty">暂无操作记录</div>';
   }catch(e){$('#pl-avail').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
-async function savePluginCfg(){
-  try{await api('/api/admin/settings/plugins',{method:'POST',body:JSON.stringify({repo_url:$('#pl-repo').value,repo_pubkey:$('#pl-pub').value})});toast('已保存');render()}catch(e){toast(e.message)}
+async function addPluginRepo(){
+  try{await api('/api/admin/plugins/repos',{method:'POST',body:JSON.stringify({name:$('#pl-repo-name').value,url:$('#pl-repo-url').value,pubkey:$('#pl-repo-pub').value,enabled:true})});toast('仓库已添加');render()}catch(e){toast(e.message)}
 }
-async function installPlugin(name){
-  try{await api('/api/admin/plugins/install',{method:'POST',body:JSON.stringify({name})});toast('已安装');render()}catch(e){toast(e.message)}
+async function togglePluginRepo(id,on){
+  try{await api('/api/admin/plugins/repos/'+id,{method:'PATCH',body:JSON.stringify({enabled:on})});render()}catch(e){toast(e.message)}
+}
+async function delPluginRepo(id){
+  confirmDlg('删除仓库','只删除仓库配置，不卸载已装插件。确定？',async()=>{
+    try{await api('/api/admin/plugins/repos/'+id,{method:'DELETE'});toast('已删除');render()}catch(e){toast(e.message)}
+  });
+}
+async function installPluginFromRepo(repoId,name){
+  try{await api('/api/admin/plugins/install-from-repo',{method:'POST',body:JSON.stringify({repo_id:repoId,name})});toast('已安装');render()}catch(e){toast(e.message)}
+}
+async function updatePlugin(name){
+  try{const j=await api('/api/admin/plugins/'+encodeURIComponent(name)+'/update',{method:'POST',body:'{}'});toast(j.updated?('已更新到 v'+j.to_version):'已是最新');render()}catch(e){toast(e.message)}
+}
+async function uploadPlugin(){
+  const f=$('#pl-up-file').files[0];if(!f){toast('先选 zip 文件');return}
+  const fd=new FormData();fd.append('file',f);fd.append('signature',$('#pl-up-sig').value);fd.append('pubkey',$('#pl-up-pub').value);
+  try{
+    const r=await fetch('/api/admin/plugins/upload',{method:'POST',headers:token()?{Authorization:'Bearer '+token()}:{},body:fd});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+    $('#pl-up-note').textContent='SHA256 '+j.sha256+(j.unsigned?'（未签名）':'（已验签）');
+    toast('已上传安装');setTimeout(render,800);
+  }catch(e){toast(e.message)}
+}
+async function pluginDetailDlg(name){
+  try{
+    const d=await api('/api/admin/plugins/'+encodeURIComponent(name));
+    const p=d.plugin||{},st=d.stats||{};
+    openModal(`<h3 style="margin-top:0">插件详情：${esc(name)}</h3>
+      <div class="small muted">v${esc(p.version||'')} · ${st.running?'运行中':'已停止'} · 上次启动 ${esc(fmtTime(st.last_started_at))} · 重启 ${st.restart_count||0} · 事件 ${st.event_count||0}</div>
+      <div class="small" style="margin-top:8px">${esc((d.manifest&&d.manifest.description)||'')} 钩子：${(((d.manifest||{}).hooks)||[]).join('、')||'全部'}</div>
+      <label style="margin-top:12px">配置 JSON（保存后重启插件生效）</label>
+      <textarea id="pl-cfg" rows="6" class="mono">${esc(JSON.stringify(d.config||{},null,2))}</textarea>
+      <h3 style="margin:16px 0 8px">最近日志</h3>
+      <div class="card mono small" style="max-height:180px;overflow:auto">${(d.logs||[]).map(l=>esc(fmtTime(l.at||l.time||0))+' ['+esc(l.stream||'')+'] '+esc(l.line||'')).join('<br>')||'<span class="muted">暂无日志</span>'}</div>
+      <h3 style="margin:16px 0 8px">操作记录</h3>
+      <div class="small">${(d.ops||[]).map(o=>esc(fmtTime(o.created_at))+' '+esc(o.action)+' '+esc(o.detail||'')).join('<br>')||'<span class="muted">暂无</span>'}</div>
+      <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn secondary" onclick="closeModal()">关闭</button><button class="btn" onclick="savePluginCfg2('${esc(name)}')">保存配置</button></div>`);
+  }catch(e){toast(e.message)}
+}
+async function savePluginCfg2(name){
+  try{
+    const cfg=JSON.parse($('#pl-cfg').value||'{}');
+    const j=await api('/api/admin/plugins/'+encodeURIComponent(name)+'/config',{method:'PUT',body:JSON.stringify(cfg)});
+    toast(j.restart_required?'已保存，重启插件后生效':'已保存');closeModal();render();
+  }catch(e){toast(e.message)}
 }
 async function togglePlugin(name,on){
   try{await api('/api/admin/plugins/'+encodeURIComponent(name)+'/enabled',{method:'POST',body:JSON.stringify({enabled:on})});toast(on?'已启用':'已停用');render()}catch(e){toast(e.message)}
@@ -1763,7 +1827,13 @@ async function libEditDlg(id){
           <div><label>最低评分</label><input id="lb-dyn-rmin" type="number" step="0.1" placeholder="如 7.5" value="${dyn.rating_min||''}"></div>
           <div><label>评分源</label><select id="lb-dyn-rsrc"><option value="tmdb" ${dyn.rating_source==='tmdb'||!dyn.rating_source?'selected':''}>TMDB</option><option value="douban" ${dyn.rating_source==='douban'?'selected':''}>豆瓣</option><option value="mdblist" ${dyn.rating_source==='mdblist'?'selected':''}>MDBList</option></select></div>
         </div>
-        <div class="row" style="margin-top:8px"><button class="btn secondary sm" onclick="dynPreview()">预览</button><span id="lb-dyn-note" class="tiny muted"></span></div>
+        <div class="form-grid" style="margin-top:8px">
+          <div><label>榜单源（选了则按榜单排名组库）</label><select id="lb-chart-source"><option value="">不用榜单</option><option value="tmdb_trending" ${dyn.chart&&dyn.chart.source==='tmdb_trending'?'selected':''}>TMDB 热门趋势</option><option value="tmdb_top_rated" ${dyn.chart&&dyn.chart.source==='tmdb_top_rated'?'selected':''}>TMDB 高分榜</option><option value="tmdb_popular" ${dyn.chart&&dyn.chart.source==='tmdb_popular'?'selected':''}>TMDB 人气榜</option><option value="anilist_trending" ${dyn.chart&&dyn.chart.source==='anilist_trending'?'selected':''}>AniList 趋势</option><option value="douban_top250" disabled>豆瓣 Top250（无合规公开源，未启用）</option></select></div>
+          <div><label>榜单条数</label><input id="lb-chart-limit" type="number" min="1" max="500" value="${dyn.chart&&dyn.chart.limit||100}"></div>
+          <div><label>刷新间隔（小时）</label><input id="lb-chart-refresh" type="number" min="1" value="${dyn.chart&&dyn.chart.refresh_hours||24}"></div>
+          <div><label><input id="lb-chart-unmatched" type="checkbox" ${dyn.chart&&dyn.chart.show_unmatched?'checked':''}> 显示未匹配占位</label></div>
+        </div>
+        <div class="row" style="margin-top:8px"><button class="btn secondary sm" onclick="dynPreview()">预览</button><button class="btn secondary sm" onclick="chartRefreshNow()">立即刷新榜单</button><span id="lb-dyn-note" class="tiny muted"></span></div>
       </div>
     </div>
     ${id?`<div class="tiny muted" style="margin-top:14px"><span class="num">${(l.item_count||0).toLocaleString()}</span> 项 · 上次扫描：<span title="${l.last_scan_at?esc(fmtTime(l.last_scan_at)):''}">${esc(fmtRelTime(l.last_scan_at))}${l.last_scan_at?'（'+esc(fmtTime(l.last_scan_at))+'）':''}</span>${isReadonlyLib(l)?' · <span class="badge warn">只读</span>':''}${l.manual_cover?' · <span class="badge blue">手动封面</span>':''}</div>
@@ -1793,9 +1863,19 @@ function pickDir(p){
   $('#dirpick').innerHTML='';
 }
 function dynRulesFromForm(){
-  return {type:$('#lb-dyn-type').value,genres:$('#lb-dyn-genres').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),year_min:Number($('#lb-dyn-ymin').value)||0,year_max:Number($('#lb-dyn-ymax').value)||0,rating_min:Number($('#lb-dyn-rmin').value)||0,rating_source:$('#lb-dyn-rsrc').value};
+  const r={type:$('#lb-dyn-type').value,genres:$('#lb-dyn-genres').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),year_min:Number($('#lb-dyn-ymin').value)||0,year_max:Number($('#lb-dyn-ymax').value)||0,rating_min:Number($('#lb-dyn-rmin').value)||0,rating_source:$('#lb-dyn-rsrc').value};
+  const src=$('#lb-chart-source').value;
+  if(src)r.chart={source:src,media_type:r.type,limit:Number($('#lb-chart-limit').value)||100,refresh_hours:Number($('#lb-chart-refresh').value)||24,only_in_library:!$('#lb-chart-unmatched').checked,show_unmatched:$('#lb-chart-unmatched').checked};
+  return r;
+}
+async function chartRefreshNow(){
+  const r=dynRulesFromForm();if(!r.chart){toast('先选榜单源');return}
+  try{await api('/api/admin/dynamic/chart-refresh',{method:'POST',body:JSON.stringify({chart:r.chart})});$('#lb-dyn-note').textContent='榜单已刷新';}
+  catch(e){$('#lb-dyn-note').textContent='刷新失败，旧榜单继续显示：'+e.message}
 }
 async function dynPreview(){
+  const r=dynRulesFromForm();
+  if(r.chart){try{const j=await api('/api/admin/dynamic/chart-preview',{method:'POST',body:JSON.stringify({chart:r.chart,limit:20})});$('#lb-dyn-note').textContent='榜单匹配 '+j.matched+'/'+j.total+'（'+Math.round((j.match_rate||0)*100)+'%）'+(j.last_error?' · 上次刷新失败：'+j.last_error:'');}catch(e){toast(e.message)}return}
   try{
     const j=await api('/api/libraries/dynamic/preview',{method:'POST',body:JSON.stringify({rules:dynRulesFromForm()})});
     $('#lb-dyn-note').textContent='匹配 '+j.total+' 项：'+(j.items||[]).slice(0,5).map(i=>i.name).join('、');
@@ -2349,7 +2429,7 @@ function taskDlg(id){
         <option value="probe" ${t.kind==='probe'?'selected':''}>ffprobe 探测</option>
         <option value="backup" ${t.kind==='backup'?'selected':''}>备份</option>
         <option value="db_optimize" ${t.kind==='db_optimize'?'selected':''}>数据库优化</option>
-        <option value="cover">封面生成</option><option value="cache_cleanup" ${t.kind==='cache_cleanup'?'selected':''}>缓存清理</option></select></div>
+        <option value="cover">封面生成</option><option value="chart">榜单刷新</option><option value="cache_cleanup" ${t.kind==='cache_cleanup'?'selected':''}>缓存清理</option></select></div>
       <div><label>媒体库 ID（0=全部）</label><input id="tk-lib" type="number" value="${t.library_id||0}"></div>
       <div><label>分类（可空）</label><input id="tk-cat" value="${esc(t.category||'')}"></div>
       <div><label>启用</label><div class="switch-row" style="border:none;padding:4px 0"><span>启用</span><label class="switch"><input type="checkbox" id="tk-en" ${t.enabled?'checked':''}><span class="track"></span><span class="thumb"></span></label></div></div>
