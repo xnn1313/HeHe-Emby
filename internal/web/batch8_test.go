@@ -20,7 +20,7 @@ func TestBatch8Cover(t *testing.T) {
 		t.Fatalf("unauth cover = %d", c)
 	}
 	c, o := do(t, h, "GET", "/api/admin/cover", nil, token)
-	if c != 200 || len(o["schema"].([]any)) != 34 {
+	if c != 200 || len(o["schema"].([]any)) != 35 {
 		t.Fatalf("overview = %d schema=%v", c, o["schema"])
 	}
 	if len(o["styles"].([]any)) < 63 {

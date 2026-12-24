@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -305,6 +305,9 @@ func parseItemsQuery(r *http.Request, userID int64) library.ListQuery {
 	if len(lq.PersonIDs) == 0 {
 		lq.PersonIDs = parseIDList(getParam(q, "PersonId"))
 	}
+	for i, id := range lq.PersonIDs {
+		lq.PersonIDs[i], _ = rawPersonID(id)
+	}
 	lq.Years = parseIntList(getParam(q, "Years"))
 	if len(lq.Years) == 0 {
 		lq.Years = parseIntList(getParam(q, "Year"))
@@ -447,16 +450,14 @@ func (s *server) embySearchHints(w http.ResponseWriter, r *http.Request) {
 			if people, _, err := s.deps.Library.PeopleListVisible(0, term, limit, 0, visible, restricted); err == nil {
 				for _, p := range people {
 					hint := map[string]any{
-						"Id":       strconv.FormatInt(p.ID, 10),
-						"ItemId":   strconv.FormatInt(p.ID, 10),
+						"Id":       strconv.FormatInt(personEmbyID(p.ID), 10),
+						"ItemId":   strconv.FormatInt(personEmbyID(p.ID), 10),
 						"ServerId": embyServerID,
 						"Name":     p.Name,
 						"Type":     "Person",
 					}
 					if p.HasImage {
-						if info, err := os.Stat(p.ImagePath); err == nil {
-							hint["PrimaryImageTag"] = strconv.FormatInt(info.ModTime().Unix(), 10)
-						}
+						hint["PrimaryImageTag"] = personImageTag(p)
 					}
 					if ids := embyProviderIds(p); ids != nil {
 						hint["ProviderIds"] = ids
@@ -654,7 +655,7 @@ func (s *server) embyPersons(w http.ResponseWriter, r *http.Request) {
 func (s *server) personDTO(p library.Person, userID int64) map[string]any {
 	ud := &library.UserData{Favorite: s.deps.Library.PersonFavorite(userID, p.ID)}
 	dto := map[string]any{
-		"Id":                strconv.FormatInt(p.ID, 10),
+		"Id":                strconv.FormatInt(personEmbyID(p.ID), 10),
 		"Name":              p.Name,
 		"Type":              "Person",
 		"ServerId":          embyServerID,
@@ -676,11 +677,8 @@ func (s *server) personDTO(p library.Person, userID int64) map[string]any {
 		dto["ProductionLocations"] = []string{p.PlaceOfBirth}
 	}
 	if p.HasImage {
-		tag := "1"
-		if info, err := os.Stat(p.ImagePath); err == nil {
-			tag = strconv.FormatInt(info.ModTime().Unix(), 10)
-		}
-		dto["ImageTags"] = map[string]string{"Primary": tag}
+		dto["PrimaryImageTag"] = personImageTag(p)
+		dto["ImageTags"] = map[string]string{"Primary": personImageTag(p)}
 	}
 	return dto
 }
@@ -707,6 +705,7 @@ func (s *server) embyPersonDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
 		return
 	}
+	id, _ = rawPersonID(id)
 	visible, restricted := visibleFor(currentUser(r))
 	if !s.deps.Library.PersonVisible(id, visible, restricted) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
@@ -768,10 +767,63 @@ func (s *server) embyUserDataWrite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) embyVirtualFolders(w http.ResponseWriter, r *http.Request) {
+	out, err := s.virtualFoldersOut()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// embyVirtualFoldersQuery is the QueryResult-wrapped form MoviePilot
+// reads (Library/VirtualFolders/Query -> Items[].LibraryOptions.PathInfos).
+func (s *server) embyVirtualFoldersQuery(w http.ResponseWriter, r *http.Request) {
+	out, err := s.virtualFoldersOut()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"Items":            out,
+		"TotalRecordCount": len(out),
+	})
+}
+
+// embySelectableMediaFolders serves Library/SelectableMediaFolders in
+// Emby's MediaFolderInfo shape; MoviePilot matches refresh targets
+// against SubFolders[].Path and refreshes the owning folder Id.
+func (s *server) embySelectableMediaFolders(w http.ResponseWriter, r *http.Request) {
 	libs, err := s.deps.Library.ListLibraries()
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	out := []map[string]any{}
+	for _, l := range libs {
+		if l.Type == "dynamic" || len(l.Paths) == 0 {
+			continue
+		}
+		subs := []map[string]any{}
+		for i, p := range l.Paths {
+			subs = append(subs, map[string]any{
+				"Name": filepath.Base(strings.TrimSuffix(p, "/")),
+				"Id":   "lib-" + strconv.FormatInt(l.ID, 10) + "-" + strconv.Itoa(i),
+				"Path": p,
+			})
+		}
+		out = append(out, map[string]any{
+			"Name":       l.Name,
+			"Id":         "lib-" + strconv.FormatInt(l.ID, 10),
+			"SubFolders": subs,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) virtualFoldersOut() ([]map[string]any, error) {
+	libs, err := s.deps.Library.ListLibraries()
+	if err != nil {
+		return nil, err
 	}
 	out := []map[string]any{}
 	for _, l := range libs {
@@ -792,7 +844,7 @@ func (s *server) embyVirtualFolders(w http.ResponseWriter, r *http.Request) {
 			"LibraryOptions": libraryOptionsProjection(l),
 		})
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // libraryOptionsProjection maps library options onto the 9 Emby
@@ -814,7 +866,12 @@ func libraryOptionsProjection(l library.Library) map[string]any {
 	if imageLang == "none" {
 		imageLang = ""
 	}
+	pathInfos := []map[string]any{}
+	for _, p := range l.Paths {
+		pathInfos = append(pathInfos, map[string]any{"Path": p, "NetworkPath": ""})
+	}
 	return map[string]any{
+		"PathInfos":                             pathInfos,
 		"PreferredMetadataLanguage":             eff.MetadataLanguage,
 		"MetadataCountryCode":                   eff.MetadataCountry,
 		"PreferredImageLanguage":                imageLang,
@@ -873,6 +930,7 @@ func (s *server) embyPersonImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	id, _ = rawPersonID(id)
 	visible, restricted := visibleFor(currentUser(r))
 	if !s.deps.Library.PersonVisible(id, visible, restricted) {
 		http.NotFound(w, r)
@@ -883,16 +941,7 @@ func (s *server) embyPersonImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
-		http.Redirect(w, r, path, http.StatusFound)
-		return
-	}
-	if _, err := os.Stat(path); err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	http.ServeFile(w, r, path)
+	s.serveImagePath(w, r, path)
 }
 
 // --- Auth/Keys (admin): plaintext key list like Nova/Emby ---
