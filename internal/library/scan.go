@@ -1355,6 +1355,13 @@ func (s *Service) replacePeopleTags(exec executor, itemID int64, nfo *NFO) error
 		if err != nil {
 			return err
 		}
+		if a.Thumb != "" {
+			// NFO actor thumb is the only avatar source when the item
+			// was never TMDB-scraped (MoviePilot libraries): store the
+			// remote URL; person image serving redirects to it. Never
+			// overwrite a locally downloaded avatar.
+			exec.Exec(`UPDATE people SET image_path = ? WHERE id = ? AND (image_path = '' OR image_path LIKE 'http%')`, a.Thumb, pid)
+		}
 		if _, err := exec.Exec(`INSERT INTO item_people(item_id, person_id, role, character_name, sort_order) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 			itemID, pid, a.Role, a.Character, i); err != nil {
 			return err

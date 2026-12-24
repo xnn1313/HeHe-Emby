@@ -310,6 +310,9 @@ func (s *Service) EffectiveFor(libraryID int64) (Params, string) {
 			}
 		}
 	}
+	if ls := s.GetLibSettings(libraryID); ls.Subtitle != "" && (eff.Subtitle == nil || *eff.Subtitle == "") {
+		eff.Subtitle = &ls.Subtitle
+	}
 	rs := s.RenderSettings()
 	if !rs.WebPEnabled && eff.Format != nil && *eff.Format == "webp" {
 		j := "jpeg"
@@ -322,33 +325,77 @@ func (s *Service) EffectiveFor(libraryID int64) (Params, string) {
 	return eff, source
 }
 
-// EnsurePresets seeds 63 preset styles once (layout x overlay x format
-// combos), matching the Nova preset count from the inventory.
-func (s *Service) EnsurePresets() {
-	var n int
-	if err := s.holder.Get().DB.QueryRow(`SELECT COUNT(*) FROM cover_styles WHERE is_preset=1`).Scan(&n); err != nil || n > 0 {
-		return
-	}
+// presetParams builds the i-th preset (0-based): layout/overlay/
+// align/vertical combos with a rotating Nova-style gradient palette
+// so presets are visually distinct, not just parameter permutations.
+func presetParams(idx int) (string, Params) {
 	layouts := []string{"grid2", "grid3", "single", "golden"}
 	overlays := []string{"gradient", "solid", "none"}
 	aligns := []string{"center", "left", "right"}
+	verticals := []string{"bottom", "top"}
+	palettes := [][2]string{
+		{"#101418", "#ffffff"}, {"#1a1033", "#ffd166"}, {"#06281e", "#a7f3d0"},
+		{"#2b0a12", "#fecdd3"}, {"#0b1e3a", "#93c5fd"}, {"#241a05", "#fde68a"},
+		{"#111827", "#f9a8d4"}, {"#052e2b", "#5eead4"}, {"#1f2937", "#e5e7eb"},
+		{"#3b0764", "#ddd6fe"}, {"#431407", "#fdba74"}, {"#082f49", "#7dd3fc"},
+	}
+	layout := layouts[(idx/18)%len(layouts)]
+	overlay := overlays[(idx/6)%len(overlays)]
+	align := aligns[(idx/2)%len(aligns)]
+	vertical := verticals[idx%len(verticals)]
+	pal := palettes[idx%len(palettes)]
+	bg, fg := pal[0], pal[1]
+	alpha := 0.35 + float64(idx%4)*0.12
+	posters := map[string]int{"grid2": 4, "grid3": 9, "single": 1, "golden": 7}[layout]
+	mode := "static"
+	if idx%9 == 8 {
+		mode = "slideshow"
+	}
+	p := Params{Layout: &layout, Overlay: &overlay, Align: &align, Vertical: &vertical,
+		Background: &bg, TextColor: &fg, OverlayAlpha: &alpha, Posters: &posters, Mode: &mode}
+	name := fmt.Sprintf("预设 %02d · %s/%s", idx+1, layout, overlay)
+	return name, p
+}
+
+// EnsurePresets seeds 63 preset styles once; existing thin presets
+// (pre-0.26, no palette) are upgraded in place, ids preserved.
+func (s *Service) EnsurePresets() {
+	var n int
+	if err := s.holder.Get().DB.QueryRow(`SELECT COUNT(*) FROM cover_styles WHERE is_preset=1`).Scan(&n); err != nil {
+		return
+	}
 	now := time.Now().Unix()
-	idx := 0
-	for _, layout := range layouts {
-		for _, overlay := range overlays {
-			for _, align := range aligns {
-				for _, vertical := range []string{"bottom", "top"} {
-					if idx >= 63 {
-						return
-					}
-					idx++
-					p := Params{Layout: &layout, Overlay: &overlay, Align: &align, Vertical: &vertical}
-					b, _ := json.Marshal(p)
-					name := fmt.Sprintf("预设 %02d · %s/%s", idx, layout, overlay)
-					_, _ = s.holder.Get().DB.Exec(`INSERT INTO cover_styles(name,params_json,is_preset,created_at,updated_at) VALUES(?,?,1,?,?)`, name, string(b), now, now)
-				}
-			}
+	if n == 0 {
+		for idx := 0; idx < 63; idx++ {
+			name, p := presetParams(idx)
+			b, _ := json.Marshal(p)
+			_, _ = s.holder.Get().DB.Exec(`INSERT INTO cover_styles(name,params_json,is_preset,created_at,updated_at) VALUES(?,?,1,?,?)`, name, string(b), now, now)
 		}
+		return
+	}
+	rows, err := s.holder.Get().DB.Query(`SELECT id,params_json FROM cover_styles WHERE is_preset=1 ORDER BY id`)
+	if err != nil {
+		return
+	}
+	type row struct {
+		id  int64
+		raw string
+	}
+	var list []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.raw); err == nil {
+			list = append(list, r)
+		}
+	}
+	rows.Close()
+	for idx, r := range list {
+		if parseParams(r.raw).Background != nil {
+			continue // already rich
+		}
+		name, p := presetParams(idx)
+		b, _ := json.Marshal(p)
+		_, _ = s.holder.Get().DB.Exec(`UPDATE cover_styles SET name=?,params_json=?,updated_at=? WHERE id=?`, name, string(b), now, r.id)
 	}
 }
 
